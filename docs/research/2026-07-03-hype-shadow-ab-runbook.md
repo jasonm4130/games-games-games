@@ -87,7 +87,7 @@ resources the shadow ingest just wrote to — no deploy needed for the A/B.
 
 ```sh
 EVAL_SECRET=... pnpm eval --gold /tmp/hype-baseline.json --base-url http://localhost:5173
-EVAL_SECRET=... pnpm eval --gold tools/operator-scripts/eval/gold/hype-shadow.json --base-url http://localhost:5173
+EVAL_SECRET=... pnpm eval --gold eval/gold/hype-shadow.json --base-url http://localhost:5173
 ```
 
 Each prints a Hit-Rate@5 / MRR@5 / nDCG@5 / Recall@20 / Precision@5 table (dense + hybrid columns)
@@ -120,7 +120,7 @@ deleted in batches of 100 (the Vectorize `delete_by_ids` cap) before the D1 Game
 ```sh
 CHUNK_IDS=$(pnpm --filter worker exec wrangler d1 execute ggg-db --remote --json --command \
   "SELECT c.id FROM chunks c JOIN documents d ON d.id = c.document_id JOIN games g ON g.id = d.game_id WHERE g.name = 'Catan (HyPE Shadow)'" \
-  | python3 -c "import json,sys; print('\n'.join(r['id'] for r in json.load(sys.stdin)[0]['results']))")
+  | python3 -c "import json,sys; s=sys.stdin.read(); print('\n'.join(r['id'] for r in json.loads(s[s.index('['):s.rindex(']')+1])[0]['results']))")
 
 ALL_IDS=$(python3 -c "
 import sys
