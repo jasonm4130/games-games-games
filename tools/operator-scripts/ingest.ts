@@ -73,7 +73,15 @@ const VALID_KINDS: DocumentKind[] = ["base", "expansion", "errata"];
 // HyPE (hypothetical prompt embeddings, ADR 0009): ingest-time questions each chunk answers,
 // indexed as their own Vectorize vectors so a player's phrasing matches in question-space.
 export const HYPE_QUESTIONS_PER_CHUNK = 5;
-const HYPE_MAX_TOKENS = 768; // 5 short questions + JSON wrapper; k2.7 thinks before emitting.
+// k2.7's thinking bills against max_completion_tokens, and a long think can consume the entire
+// budget and return EMPTY content (observed live: Seafarers chunk 34/127 returned empty 3/3 times
+// at 768). Start with real headroom and escalate ×(attempt+1) per parse retry, so retries change
+// the failing condition instead of replaying it.
+const HYPE_MAX_TOKENS = 2048;
+// Parallel Kimi calls per pass (blurbs + HyPE questions). fetchWithRetry's backoff absorbs
+// Moonshot's 429 engine_overloaded, and the byte-identical system message hits the prefix cache
+// regardless of request ordering, so concurrency only costs wall-clock serialism.
+const KIMI_CONCURRENCY = 6;
 // Malformed-JSON retries are separate from fetchWithRetry's HTTP-transient backoff below — a 200
 // response with unparseable content isn't a fetch failure, so a fresh call (with its own backoff)
 // is retried up to this many times before failing loudly (ADR 0009 success criterion 3).
@@ -197,13 +205,30 @@ async function vectorizeDeleteByIds(ids: string[]): Promise<void> {
 // The document goes in a byte-identical `system` message reused across every chunk call, so
 // Moonshot's implicit prefix cache discounts it after the first request (no cache_control needed).
 
+/** Run `fn` over items with at most `limit` in flight, results in input order by index. */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const i = cursor++;
+      results[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 async function contextualBlurbs(documentText: string, chunks: ChunkInput[]): Promise<string[]> {
   const apiKey = requireEnv("MOONSHOT_API_KEY");
   const system = `You situate excerpts within a tabletop rulebook to improve retrieval. Given the document below and one chunk from it, reply with ONLY a 1-2 sentence blurb naming the rule/section the chunk belongs to. Do not restate the chunk.\n\n<document>\n${documentText}\n</document>`;
-  const blurbs: string[] = [];
-  for (const chunk of chunks) {
-    // Moonshot returns 429 `engine_overloaded` under load; retry with backoff+jitter (extra attempts
-    // since a whole-corpus contextual run makes one call per chunk and overload can persist a while).
+  // Moonshot returns 429 `engine_overloaded` under load; retry with backoff+jitter (extra attempts
+  // since a whole-corpus contextual run makes one call per chunk and overload can persist a while).
+  return mapWithConcurrency(chunks, KIMI_CONCURRENCY, async (chunk) => {
     const response = await fetchWithRetry(
       `${MOONSHOT_API}/chat/completions`,
       {
@@ -224,9 +249,8 @@ async function contextualBlurbs(documentText: string, chunks: ChunkInput[]): Pro
     const json = (await response.json()) as {
       choices: { message: { content: string } }[];
     };
-    blurbs.push(json.choices[0]?.message?.content?.trim() ?? "");
-  }
-  return blurbs;
+    return json.choices[0]?.message?.content?.trim() ?? "";
+  });
 }
 
 // ── HyPE question generation (Kimi k2.7 via Moonshot; ADR 0009) ─────────────────────────────
@@ -277,7 +301,8 @@ async function hypeQuestionsForChunk(
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model: CONTEXTUAL_MODEL,
-          max_completion_tokens: HYPE_MAX_TOKENS,
+          // Escalate per parse retry: an empty reply usually means thinking ate the budget.
+          max_completion_tokens: HYPE_MAX_TOKENS * (attempt + 1),
           messages: [
             { role: "system", content: system },
             { role: "user", content: `<chunk>\n${chunk.text}\n</chunk>` },
@@ -311,13 +336,9 @@ export async function hypeQuestions(
 ): Promise<string[][]> {
   const apiKey = requireEnv("MOONSHOT_API_KEY");
   const system = `You write the questions a rulebook excerpt answers, to power question-space retrieval for a rules assistant. A player's real-world phrasing is often far from the rulebook's prose, so write in the player's own words, not the chunk's vocabulary. Given the document below and one chunk from it, reply with ONLY a JSON array of up to ${HYPE_QUESTIONS_PER_CHUNK} distinct, natural-language questions this chunk answers. If the chunk states any of ${META_QUESTION_CLASS}, one question MUST ask that directly. Reply with ONLY the JSON array (e.g. ["...", "..."]), nothing else.\n\n<document>\n${documentText}\n</document>`;
-  const perChunk: string[][] = [];
-  for (const [i, chunk] of chunks.entries()) {
-    perChunk.push(
-      await hypeQuestionsForChunk(system, chunk, apiKey, `chunk ${i + 1}/${chunks.length}`),
-    );
-  }
-  return perChunk;
+  return mapWithConcurrency(chunks, KIMI_CONCURRENCY, (chunk, i) =>
+    hypeQuestionsForChunk(system, chunk, apiKey, `chunk ${i + 1}/${chunks.length}`),
+  );
 }
 
 /**

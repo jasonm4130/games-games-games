@@ -5,6 +5,7 @@ import {
   expandChunkIdsWithQuestionSuffixes,
   HYPE_QUESTIONS_PER_CHUNK,
   hypeQuestions,
+  mapWithConcurrency,
   parseHypeQuestions,
 } from "./ingest";
 
@@ -176,5 +177,33 @@ describe("hypeQuestions", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("nope", { status: 400 }));
     vi.stubGlobal("fetch", fetchMock);
     await expect(hypeQuestions("doc text", [chunk("a chunk")])).rejects.toThrow(/400/);
+  });
+});
+
+describe("mapWithConcurrency", () => {
+  it("preserves input order even when later items resolve first", async () => {
+    const delays = [30, 0, 15];
+    const result = await mapWithConcurrency(delays, 3, async (ms, i) => {
+      await new Promise((r) => setTimeout(r, ms));
+      return `item-${i}`;
+    });
+    expect(result).toEqual(["item-0", "item-1", "item-2"]);
+  });
+
+  it("never exceeds the in-flight limit", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    await mapWithConcurrency(
+      Array.from({ length: 20 }, (_, i) => i),
+      6,
+      async () => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight--;
+      },
+    );
+    expect(peak).toBeLessThanOrEqual(6);
+    expect(peak).toBeGreaterThan(1);
   });
 });
