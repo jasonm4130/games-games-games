@@ -113,7 +113,7 @@ scores it below top-5. That is an accepted v1 risk (D8), not a bug in this A/B.
 ## Cleanup — delete the shadow Game + its vectors
 
 Vectorize has no delete-by-metadata, so vector ids are captured from D1 first (expanded across the
-HyPE question-vector suffixes, `#q0`–`#q4`, the same expansion `ingest.ts` uses on re-ingest) and
+HyPE question-vector suffixes, `#q0`–`#q9`, the same expansion `ingest.ts` uses on re-ingest) and
 deleted in batches of 100 (the Vectorize `delete_by_ids` cap) before the D1 Game row is dropped —
 `documents`/`chunks` cascade on delete (migration 0001).
 
@@ -128,7 +128,7 @@ ids = sys.stdin.read().split()
 out = []
 for i in ids:
     out.append(i)
-    out.extend(f'{i}#q{n}' for n in range(5))
+    out.extend(f'{i}#q{n}' for n in range(10))
 print('\n'.join(out))
 " <<< "$CHUNK_IDS")
 
@@ -139,3 +139,34 @@ pnpm --filter worker exec wrangler d1 execute ggg-db --remote --command \
 ```
 
 Then delete `/tmp/hype-baseline.json` (throwaway; not committed).
+
+## Results (executed 2026-07-03)
+
+Run on the shadow described above; N = questions/chunk, OF = `DENSE_OVERFETCH_N`. 18 gold Qs.
+
+**Retrieval (hybrid):**
+
+| Metric | Baseline (OF 30) | Baseline (OF 60) | Shadow N=5 (OF 30) | Shadow N=10 (OF 60) |
+|---|---|---|---|---|
+| Hit-Rate@5 | 72.2% | 77.8% | 77.8% | **88.9%** |
+| MRR@5 | 52.8% | 53.0% | 61.1% | 59.0% |
+| nDCG@5 | 54.2% | 55.6% | 62.0% | **63.0%** |
+| Recall@20 | 83.3% | 83.3% | 88.9% | 88.9% |
+| Precision@5 | 14.4% | 15.6% | 15.6% | **17.8%** |
+| Gate false-refusal | 0/18 | 0/18 | 0/18 | 0/18 |
+
+**Generation (llama-3.3-70b, self-judged faithfulness — read deltas, not absolutes):**
+
+| Arm | answered | citation validity | attribution | faithfulness |
+|---|---|---|---|---|
+| Baseline (OF 60) | 18/18 | 88.9% | 65.7% | 72.2% |
+| Shadow N=5 (OF 30) | 18/18 | 88.9% | 65.7% | 80.6% |
+| Shadow N=10 (OF 60) | 18/18 | **94.4%** | **76.9%** | **88.9%** |
+
+Verdict: **N=10 + over-fetch 60 shipped** (ADR 0009 D4/D5 amended). The gate-refusal threshold
+was moot — the floor recalibration already zeroed gate refusals on this set — so the decisive
+same-condition comparison is baseline(OF 60) vs shadow N=10(OF 60): Hit-Rate@5 +11.1pp,
+faithfulness +16.7pp, attribution +11.2pp, nothing worse. Caveats: 18-question sample; the
+N=10-vs-N=5 margin is partially confounded with the over-fetch change (the N=5 arm was not
+re-run at OF 60 — it had been re-ingested away); baseline itself gains from OF 60 alone
+(+5.6pp Hit-Rate@5), which live games get on merge, before any re-ingest.

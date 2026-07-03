@@ -13,7 +13,7 @@
  * It is IDEMPOTENT: re-running for the same (game, r2-key) replaces that document's chunks.
  * Vectorize has no delete-by-metadata, so we capture the old chunk ids from D1 (the chunk id
  * IS the vector id — ADR 0004) and delete those before reinserting — expanded across HyPE
- * question-vector suffixes (`#q0..#q4`) so a prior --hype ingest never leaves dangling vectors.
+ * question-vector suffixes (`#q0..#q{N-1}`) so a prior --hype ingest never leaves dangling vectors.
  * Heavy work (extract, chunk, embed) happens BEFORE the delete, so a mid-run failure leaves the
  * prior index intact.
  *
@@ -72,7 +72,7 @@ const VALID_KINDS: DocumentKind[] = ["base", "expansion", "errata"];
 
 // HyPE (hypothetical prompt embeddings, ADR 0009): ingest-time questions each chunk answers,
 // indexed as their own Vectorize vectors so a player's phrasing matches in question-space.
-export const HYPE_QUESTIONS_PER_CHUNK = 5;
+export const HYPE_QUESTIONS_PER_CHUNK = 10; // A/B vs 5 in flight (2026-07-03); ratchet — see ADR 0009
 // k2.7's thinking bills against max_completion_tokens, and a long think can consume the entire
 // budget and return EMPTY content (observed live: Seafarers chunk 34/127 returned empty 3/3 times
 // at 768). Start with real headroom and escalate ×(attempt+1) per parse retry, so retries change
@@ -178,7 +178,7 @@ async function vectorizeUpsert(records: VectorRecord[], ndjsonPath: string): Pro
 /**
  * Expand each parent chunk id into itself plus its HyPE question-vector suffixes (`#q0..#q{n-1}`,
  * ADR 0009 D2) before a re-ingest delete. Vectorize has no delete-by-metadata (file header), so a
- * document that was ever ingested with --hype leaves ${chunkId}#q0..4 vectors that a later
+ * document that was ever ingested with --hype leaves its #q-suffixed vectors behind, which a later
  * re-ingest (with or without --hype) must also delete, or they dangle pointing at a deleted
  * document. Deleting a suffix id that was never written is a no-op.
  */

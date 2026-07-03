@@ -84,13 +84,13 @@ export const RETRIEVAL_FETCH_N = 20;
 
 /**
  * Dense-leg over-fetch: how many candidates the Vectorize ANN query itself returns (ADR 0009 D5).
- * HyPE question vectors (`${chunkId}#q${i}`, ~5/chunk) multiply a game's vector count ~6x and
+ * HyPE question vectors (`${chunkId}#q${i}`, ~10/chunk) multiply a game's vector count ~11x and
  * dedupe to their parent chunk id before RRF fusion (retrieve.ts), so pulling only
  * RETRIEVAL_FETCH_N raw hits can fill with question-vector duplicates that collapse to fewer
  * unique chunks. Over-fetch here, dedupe, then the fused window still slices to
  * RETRIEVAL_FETCH_N — the reranker window and eval Recall@20 stay comparable.
  */
-export const DENSE_OVERFETCH_N = 30;
+export const DENSE_OVERFETCH_N = 60; // sized for ~11x at N=10 questions/chunk (2026-07-03 A/B)
 
 /**
  * Reciprocal Rank Fusion damping constant. RRF scores a candidate as Σ 1/(RRF_K + rank) over the

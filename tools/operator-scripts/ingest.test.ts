@@ -37,9 +37,10 @@ describe("parseHypeQuestions", () => {
   });
 
   it("drops non-string/empty entries and caps at HYPE_QUESTIONS_PER_CHUNK", () => {
-    const raw = JSON.stringify(["a?", "", 3, "b?", "c?", "d?", "e?", "f?"]);
+    const valid = Array.from({ length: HYPE_QUESTIONS_PER_CHUNK + 3 }, (_, i) => `q${i}?`);
+    const raw = JSON.stringify(["", 3, ...valid]);
     const result = parseHypeQuestions(raw);
-    expect(result).toEqual(["a?", "b?", "c?", "d?", "e?"]);
+    expect(result).toEqual(valid.slice(0, HYPE_QUESTIONS_PER_CHUNK));
     expect(result).toHaveLength(HYPE_QUESTIONS_PER_CHUNK);
   });
 });
@@ -56,22 +57,13 @@ describe("expandChunkIdsWithQuestionSuffixes", () => {
     ]);
   });
 
-  it("expands multiple ids independently, default suffix count", () => {
+  it("expands multiple ids independently at the default (current constant) suffix count", () => {
     const result = expandChunkIdsWithQuestionSuffixes(["a", "b"]);
-    expect(result).toEqual([
-      "a",
-      "a#q0",
-      "a#q1",
-      "a#q2",
-      "a#q3",
-      "a#q4",
-      "b",
-      "b#q0",
-      "b#q1",
-      "b#q2",
-      "b#q3",
-      "b#q4",
-    ]);
+    expect(result).toHaveLength(2 * (1 + HYPE_QUESTIONS_PER_CHUNK));
+    expect(result[0]).toBe("a");
+    expect(result).toContain(`a#q${HYPE_QUESTIONS_PER_CHUNK - 1}`);
+    expect(result).toContain("b#q0");
+    expect(result).not.toContain(`a#q${HYPE_QUESTIONS_PER_CHUNK}`);
   });
 
   it("returns [] for []", () => {

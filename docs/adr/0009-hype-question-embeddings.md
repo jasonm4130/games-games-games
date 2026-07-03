@@ -61,18 +61,21 @@ forces blind fixed-range deletes on re-ingest. The FTS5 mirror indexes only
 `context_blurb‖heading_path‖text` via triggers (migrations 0004/0007), so a new column does
 **not** leak into BM25.
 
-**D4 — Generation: Kimi k2.7 via the existing Moonshot client, 5 questions/chunk** *(assuming
-this — override if wrong)*. Mirrors `contextualBlurbs()` (`tools/operator-scripts/ingest.ts:173-203`):
+**D4 — Generation: Kimi k2.7 via the existing Moonshot client, 10 questions/chunk** *(was 5;
+raised after the 2026-07-03 shadow A/B — see the runbook's Results section — with question
+quality spot-checked at the tail)*. Mirrors `contextualBlurbs()` (`tools/operator-scripts/ingest.ts:173-203`):
 document in a byte-identical system message (Moonshot prefix cache), `fetchWithRetry` backoff,
 one call per chunk, JSON-array output. Prompt steers coverage of the closed meta-question class
 when the chunk states it. Cost: ~$2–5 one-time full corpus (Moonshot list prices unverified;
 Workers AI `kimi-k2.7-code` fallback ≈ $1.50–2.50 at verified $0.95/$4.00 per M,
 developers.cloudflare.com/workers-ai, retrieved 2026-07-03).
 
-**D5 — Dense over-fetch rises to 30; the fused window stays 20** *(assuming this)*. Question
-vectors multiply the game's vector count ~6×, so `topK: 20` can fill with duplicates that dedupe
-to fewer unique chunks. New constant for the Vectorize `topK` (30); post-dedupe fusion still
-slices to `RETRIEVAL_FETCH_N = 20`, keeping the reranker window and eval Recall@20 comparable.
+**D5 — Dense over-fetch rises to 60; the fused window stays 20** *(was 30 for N=5; scaled with
+D4's N=10 — the A/B showed the higher over-fetch helps the baseline arm too, +5.6pp Hit-Rate@5
+with no question vectors at all)*. Question vectors multiply the game's vector count ~11×, so a
+small `topK` fills with duplicates that dedupe to fewer unique chunks. `DENSE_OVERFETCH_N` (60)
+feeds the Vectorize `topK`; post-dedupe fusion still slices to `RETRIEVAL_FETCH_N = 20`, keeping
+the reranker window and eval Recall@20 comparable.
 Dedupe keeps the best (earliest) dense rank per parent and the max cosine for Citation display.
 
 **D6 — Shadow-game A/B before any corpus rollout** *(process)*. Re-ingest one refusal-prone game
@@ -97,7 +100,7 @@ D3. Not built in v1.
 2. **[oracle]** `pnpm test` passes, including new unit tests: (a) `retrieveCandidates` dedupes
    `#q`-suffixed ids to parent chunk ids preserving best rank and max cosine; (b) plain-id
    results are unchanged (regression); (c) re-ingest vector deletion expands old chunk ids ×
-   `#q0..#q4` suffixes.
+   the `#q` suffixes at the current `HYPE_QUESTIONS_PER_CHUNK`.
 3. **[oracle]** Ingest unit test: the question-generation pass parses model output defensively
    (malformed JSON → retry via existing backoff, then fail loudly), and D1 rows carry
    `hype_questions`.
@@ -118,10 +121,12 @@ D3. Not built in v1.
   pay per query forever.
 - Re-ingesting a document now deletes/creates ~6× vectors (batched 100/call → ~6× delete calls).
 - Question quality varies per Kimi run; idempotent re-ingest regenerates them wholesale.
-- `HYPE_QUESTIONS_PER_CHUNK` (5) is a **ratchet: raise freely, never lower** below a value any
+- `HYPE_QUESTIONS_PER_CHUNK` (10) is a **ratchet: raise freely, never lower** below a value any
   document was ingested with — re-ingest deletes expand suffixes from the *current* constant, so
   lowering it would orphan the higher-numbered `#q` vectors (raising over-deletes harmlessly).
-  If raised materially, scale `DENSE_OVERFETCH_N` with it (sized ~6× for N=5).
+  If raised materially, scale `DENSE_OVERFETCH_N` with it (60 ≈ ~11× at N=10); N=20 would push
+  the ideal over-fetch past Vectorize's topK ceiling and exceed what ~135-token chunks can
+  distinctly answer.
 - The agentic option is documented as rejected **with evidence** so it is not re-litigated
   (pattern: PR #12 was refuted by measurement and closed).
 
