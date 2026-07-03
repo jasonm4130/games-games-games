@@ -118,6 +118,10 @@ D3. Not built in v1.
   pay per query forever.
 - Re-ingesting a document now deletes/creates ~6× vectors (batched 100/call → ~6× delete calls).
 - Question quality varies per Kimi run; idempotent re-ingest regenerates them wholesale.
+- `HYPE_QUESTIONS_PER_CHUNK` (5) is a **ratchet: raise freely, never lower** below a value any
+  document was ingested with — re-ingest deletes expand suffixes from the *current* constant, so
+  lowering it would orphan the higher-numbered `#q` vectors (raising over-deletes harmlessly).
+  If raised materially, scale `DENSE_OVERFETCH_N` with it (sized ~6× for N=5).
 - The agentic option is documented as rejected **with evidence** so it is not re-litigated
   (pattern: PR #12 was refuted by measurement and closed).
 
