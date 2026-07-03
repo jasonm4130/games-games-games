@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DocumentKind } from "../../shared/types";
-import { RERANK_MIN_SCORE, RERANK_MODEL, RETRIEVAL_MIN_SCORE } from "./models";
+import { DENSE_OVERFETCH_N, RERANK_MIN_SCORE, RERANK_MODEL, RETRIEVAL_MIN_SCORE } from "./models";
 
 // Drizzle row shape after the hydration JOIN (camelCase, as selected in retrieve.ts).
 interface HydratedRow {
@@ -118,6 +118,44 @@ describe("retrieve", () => {
     expect(query).toHaveBeenCalledOnce();
     const options = query.mock.calls[0][1] as { filter: unknown; topK: number };
     expect(options.filter).toEqual({ game_id: "g1" });
+  });
+
+  it("over-fetches the dense leg at DENSE_OVERFETCH_N (ADR 0009 D5, headroom for question-vector dupes)", async () => {
+    const { env, query } = build({ matches: [{ id: "c1", score: 0.9 }], rows: [row("c1")] });
+    await retrieve(env, "q", { gameId: "g1" });
+    const options = query.mock.calls[0][1] as { topK: number };
+    expect(options.topK).toBe(DENSE_OVERFETCH_N);
+  });
+
+  it("dedupes HyPE question-vector matches (#q suffix) to the parent chunk id, keeping the best (earliest) rank and the max cosine", async () => {
+    // c1 surfaces twice under question-vector ids: first at rank 0 with the lower cosine, again at
+    // rank 2 with a higher cosine. Dedup must keep rank 0's position (fused order) but 0.95 as the
+    // preserved score (Citation display uses max cosine across a chunk's question-vector hits).
+    const { env } = build({
+      matches: [
+        { id: "c1#q2", score: 0.8 },
+        { id: "c2", score: 0.75 },
+        { id: "c1#q0", score: 0.95 },
+      ],
+      rows: [row("c1"), row("c2")],
+    });
+    const out = await retrieve(env, "q", { gameId: "g1" });
+    expect(out.map((r) => r.chunk.id)).toEqual(["c1", "c2"]);
+    expect(out.find((r) => r.chunk.id === "c1")?.score).toBe(0.95);
+  });
+
+  it("leaves plain (non-#q) ids unchanged by the dedupe (regression)", async () => {
+    const { env } = build({
+      matches: [
+        { id: "c2", score: 0.9 },
+        { id: "c1", score: 0.8 },
+      ],
+      rows: [row("c1"), row("c2")],
+    });
+    const out = await retrieve(env, "q", { gameId: "g1" });
+    expect(out.map((r) => r.chunk.id)).toEqual(["c2", "c1"]);
+    expect(out.find((r) => r.chunk.id === "c2")?.score).toBe(0.9);
+    expect(out.find((r) => r.chunk.id === "c1")?.score).toBe(0.8);
   });
 
   it("drops matches below the grounding floor", async () => {
