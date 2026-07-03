@@ -78,7 +78,8 @@ export const RETRIEVAL_MIN_SCORE = 0.15;
 export const RERANK_MIN_SCORE = 0.01;
 
 export const RETRIEVAL_TOP_K = 5;
-/** Over-fetch count: how many Vectorize candidates to pull before the reranker narrows to RETRIEVAL_TOP_K. */
+/** Over-fetch count: how many fused candidates (after HyPE deduplication, ADR 0009 D5) reach
+ * the reranker before it narrows to RETRIEVAL_TOP_K. */
 export const RETRIEVAL_FETCH_N = 20;
 
 /**

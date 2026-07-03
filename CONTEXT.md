@@ -69,6 +69,15 @@ Chunk's text — which the Eval re-resolves to live Chunk ids per Game, so a see
 churn and line-break reflow on re-ingest (a pinned `expectedChunkIds` is an optional override).
 _Avoid_: test set, fixtures, benchmark
 
+**HyPE question**:
+A synthetic question generated at ingest for each Chunk, representing a question that Chunk
+can answer. HyPE questions are embedded and indexed alongside the Chunk's own text (ADR 0009)
+to improve Retrieval for conversational phrasings and meta-questions (players, playtime, age,
+components, win condition) that otherwise miss the Chunk due to vocabulary gap. HyPE vectors
+carry the parent Chunk's game_id and document_id metadata and are deduped to the parent before
+RRF fusion.
+_Avoid_: synthetic question, generated question
+
 **Eval**:
 The operator measurement of Retrieval quality against a Gold set (Hit-Rate@5, Recall@20,
 Precision@5; dense-vs-hybrid deltas) and of answer quality across generation models. Not a
