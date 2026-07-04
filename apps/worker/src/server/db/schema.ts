@@ -54,6 +54,10 @@ export const chunks = sqliteTable("chunks", {
   // shown in Citations — so it survives a non-contextual re-ingest as NULL (COALESCE'd), not dropped.
   contextBlurb: text("context_blurb"),
   headingPath: text("heading_path"),
+  // HyPE questions: ingest-time generated hypothetical questions (JSON array, nullable).
+  // Vectors are stored separately in Vectorize with id suffix `${chunkId}#q${i}` (ADR 0009).
+  // Not indexed by chunks_fts (the FTS triggers remain contextual over text/context_blurb/heading_path).
+  hypeQuestions: text("hype_questions"),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
 });
 

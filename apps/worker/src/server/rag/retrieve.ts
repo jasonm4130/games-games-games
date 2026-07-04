@@ -5,6 +5,7 @@ import { chunks, documents, games } from "../db/schema";
 import { reciprocalRankFusion, sanitizeFtsQuery } from "./context";
 import { embed } from "./embed";
 import {
+  DENSE_OVERFETCH_N,
   RERANK_MIN_SCORE,
   RERANK_MODEL,
   RETRIEVAL_FETCH_N,
@@ -12,6 +13,10 @@ import {
   RETRIEVAL_TOP_K,
   RRF_K,
 } from "./models";
+
+/** Trailing `#q<i>` suffix a HyPE question vector's id carries over its parent chunk id (ADR 0009
+ * D2, `${chunkId}#q${i}`). Chunk ids are UUIDs (no `#`), so this is collision-free. */
+const QUESTION_VECTOR_ID_SUFFIX = /#q\d+$/;
 
 export interface RetrieveOptions {
   /**
@@ -82,7 +87,7 @@ async function retrieveCandidates(
   // (the eval baseline) the lexical leg is skipped entirely for a pure-dense ranking.
   const [result, ftsIds] = await Promise.all([
     env.RULES_IDX.query(vector, {
-      topK: RETRIEVAL_FETCH_N,
+      topK: DENSE_OVERFETCH_N,
       returnMetadata: "none",
       filter: { game_id: gameId },
     }),
@@ -94,8 +99,24 @@ async function retrieveCandidates(
   // Ruling. (Cross-game isolation is the game_id filter above, not this floor.) Cosine scores are
   // kept so the final result can carry them for Citation display.
   const denseHits = result.matches.filter((match) => match.score >= RETRIEVAL_MIN_SCORE);
-  const cosineById = new Map(denseHits.map((match) => [match.id, match.score]));
-  const denseIds = denseHits.map((match) => match.id);
+
+  // Dedupe HyPE question-vector hits (`${chunkId}#q${i}`, ADR 0009 D2) to their parent chunk id
+  // before fusion. `denseHits` is Vectorize-sorted best-first, so the first occurrence of a parent
+  // id is its best (earliest) rank — keep that position for RRF — while the cosine kept for
+  // Citation display is the max across all of that parent's question-vector hits. A plain (no
+  // `#q`) id dedupes against itself as a no-op, so behavior is unchanged when no HyPE vectors exist.
+  const cosineById = new Map<string, number>();
+  const denseIds: string[] = [];
+  for (const match of denseHits) {
+    const id = match.id.replace(QUESTION_VECTOR_ID_SUFFIX, "");
+    const bestScore = cosineById.get(id);
+    if (bestScore === undefined) {
+      denseIds.push(id);
+      cosineById.set(id, match.score);
+    } else if (match.score > bestScore) {
+      cosineById.set(id, match.score);
+    }
+  }
 
   // Fuse the two ranked id-lists with RRF before the reranker — a passage strong in either leg
   // surfaces. With an empty lexical leg this is pure dense order; with both legs empty it is [], so

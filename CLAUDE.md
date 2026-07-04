@@ -68,6 +68,12 @@ shapes against docs, not memory.
   resource, so the central infra repo manages it via the magodo/restful stopgap (ADR 0003).
 - **Workers AI always hits the network** — billed even during `vite dev`.
 - After editing `apps/worker/wrangler.jsonc`, run **`pnpm types`** to regenerate `apps/worker/env.d.ts`.
+- **Never write serial per-chunk LLM loops in operator scripts** — pool via `mapWithConcurrency`
+  (`tools/operator-scripts/ingest.ts`, ~6-wide, order-preserving; `fetchWithRetry` already absorbs
+  Moonshot 429s). Serial cost ~6× wall-clock on both passes that were written that way.
+- **Kimi k2.7's thinking bills against `max_completion_tokens`** — an empty completion means the
+  budget was consumed by thinking, not a glitch. Give short structured outputs ≥2048 headroom and
+  escalate the budget on retry; identical-parameter retries replay the failure deterministically.
 
 ## Provisioning (central infra repo + wrangler, see ADR 0003)
 
