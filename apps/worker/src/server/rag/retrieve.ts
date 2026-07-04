@@ -126,6 +126,25 @@ async function retrieveCandidates(
 }
 
 /**
+ * Rerank context for a chunk: its HyPE questions (player phrasing, ADR 0009 D8) prepended to the
+ * prose. Falls back to prose alone when the chunk has no questions or the stored JSON is malformed —
+ * the reranker must never lose a chunk to a bad hype_questions row.
+ */
+function rerankContext(hypeQuestions: string | null, text: string): string {
+  if (!hypeQuestions) return text;
+  try {
+    const parsed: unknown = JSON.parse(hypeQuestions);
+    if (!Array.isArray(parsed)) return text;
+    const questions = parsed.filter(
+      (q): q is string => typeof q === "string" && q.trim().length > 0,
+    );
+    return questions.length > 0 ? `${questions.join("\n")}\n${text}` : text;
+  } catch {
+    return text;
+  }
+}
+
+/**
  * Retrieve the Chunks most relevant to a question, scoped to one Game, AND the fused candidate
  * window they were selected from. Builds the fused candidate window (retrieveCandidates: dense ANN +
  * lexical BM25 legs, floored + RRF-fused, GAP 1), hydrates those (text + page span + Game name) from
@@ -157,6 +176,7 @@ export async function retrieveDetailed(
       pageStart: chunks.pageStart,
       pageEnd: chunks.pageEnd,
       headingPath: chunks.headingPath,
+      hypeQuestions: chunks.hypeQuestions,
       gameName: games.name,
       documentTitle: documents.title,
       documentKind: documents.kind,
@@ -169,29 +189,32 @@ export async function retrieveDetailed(
   const byId = new Map(rows.map((row) => [row.id, row]));
 
   // The fused window for the eval's Recall@20 is the candidate ids regardless of hydration outcome.
-  // Build ordered survivors in fused (RRF) order; skip any id missing its D1 row.
-  const survivors: RetrievedChunk[] = ids.flatMap((id) => {
+  // Build ordered survivors in fused (RRF) order; skip any id missing its D1 row. rerankTexts runs
+  // parallel to survivors: the reranker judges the HyPE-question-augmented context (below), while
+  // the survivor carries only the untouched prose for grounding and Citations.
+  const survivors: RetrievedChunk[] = [];
+  const rerankTexts: string[] = [];
+  for (const id of ids) {
     const row = byId.get(id);
-    if (!row) return [];
-    return [
-      {
-        chunk: {
-          id: row.id,
-          documentId: row.documentId,
-          ordinal: row.ordinal,
-          text: row.text,
-          pageStart: row.pageStart,
-          pageEnd: row.pageEnd,
-          headingPath: row.headingPath,
-        },
-        gameName: row.gameName,
-        documentTitle: row.documentTitle,
-        documentKind: row.documentKind,
-        // cosine score — preserved for Citation display; 0 for a lexical-only hit (no dense score).
-        score: cosineById.get(id) ?? 0,
+    if (!row) continue;
+    survivors.push({
+      chunk: {
+        id: row.id,
+        documentId: row.documentId,
+        ordinal: row.ordinal,
+        text: row.text,
+        pageStart: row.pageStart,
+        pageEnd: row.pageEnd,
+        headingPath: row.headingPath,
       },
-    ];
-  });
+      gameName: row.gameName,
+      documentTitle: row.documentTitle,
+      documentKind: row.documentKind,
+      // cosine score — preserved for Citation display; 0 for a lexical-only hit (no dense score).
+      score: cosineById.get(id) ?? 0,
+    });
+    rerankTexts.push(rerankContext(row.hypeQuestions, row.text));
+  }
 
   if (survivors.length === 0) return { passages: [], candidateIds: ids };
 
@@ -199,13 +222,19 @@ export async function retrieveDetailed(
   // (query, passage) pair together, so it handles synonyms/paraphrase the embedding floor can't.
   // It returns results best-first; keep those at/above RERANK_MIN_SCORE.
   //
+  // The context is the chunk's HyPE questions + prose (ADR 0009 D8), NOT prose alone: the
+  // cross-encoder scores the user's player-phrasing against the context, and prose alone tanks on
+  // vocabulary mismatch even when the chunk is the RRF-consensus #1. Measured live (2026-07-04,
+  // Monopoly "Do I need all properties before buying a house?"): prose-only 0.0036 (< the 0.01
+  // gate → canned refusal) vs 0.92 with the chunk's questions prepended.
+  //
   // The generated type for bge-reranker-base omits `query` and marks output fields optional;
   // cast through unknown so tsc accepts the correct runtime shape.
   const reranked = (await (
     env.AI.run as (m: string, i: Record<string, unknown>) => Promise<unknown>
   )(RERANK_MODEL, {
     query,
-    contexts: survivors.map((c) => ({ text: c.chunk.text })),
+    contexts: rerankTexts.map((text) => ({ text })),
     top_k: Math.min(RETRIEVAL_TOP_K, survivors.length),
   })) as { response: { id: number; score: number }[] };
 
