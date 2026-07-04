@@ -10,6 +10,8 @@ interface HydratedRow {
   text: string;
   pageStart: number | null;
   pageEnd: number | null;
+  headingPath: string | null;
+  hypeQuestions: string | null;
   gameName: string;
   documentTitle: string;
   documentKind: DocumentKind;
@@ -55,6 +57,8 @@ function row(id: string, overrides: Partial<HydratedRow> = {}): HydratedRow {
     text: `text for ${id}`,
     pageStart: 1,
     pageEnd: 1,
+    headingPath: null,
+    hypeQuestions: null,
     gameName: "Catan",
     documentTitle: "Base Game",
     documentKind: "base",
@@ -318,5 +322,38 @@ describe("retrieve", () => {
   it("returns [] when both legs are empty (out-of-scope refusal guardrail intact)", async () => {
     const { env } = build({ matches: [], rows: [], ftsIds: [] });
     expect(await retrieve(env, "q", { gameId: "g1" })).toEqual([]);
+  });
+
+  it("reranks against HyPE questions + prose when the chunk has questions (ADR 0009 D8)", async () => {
+    // The reranker scores the user's player-phrasing against the rerank CONTEXT; prose alone tanks
+    // on vocabulary mismatch (measured live 2026-07-04: Monopoly houses chunk scored 0.0036 vs the
+    // 0.01 gate on "Do I need all properties before buying a house?", but 0.92 with its questions
+    // prepended). Grounding/citations must still carry the untouched prose.
+    const qs = JSON.stringify(["Do I need the whole color set before building houses?"]);
+    const { env, aiRun } = build({
+      matches: [
+        { id: "c1", score: 0.9 },
+        { id: "c2", score: 0.8 },
+      ],
+      rows: [row("c1", { hypeQuestions: qs }), row("c2")],
+    });
+    const out = await retrieve(env, "q", { gameId: "g1" });
+    const rerankCall = aiRun.mock.calls.find(([model]) => model === RERANK_MODEL);
+    const contexts = (rerankCall?.[1] as { contexts: { text: string }[] }).contexts;
+    expect(contexts[0].text).toContain("Do I need the whole color set before building houses?");
+    expect(contexts[0].text).toContain("text for c1");
+    expect(contexts[1].text).toBe("text for c2"); // no questions -> prose only
+    expect(out.find((r) => r.chunk.id === "c1")?.chunk.text).toBe("text for c1"); // citations untouched
+  });
+
+  it("falls back to prose-only rerank context on malformed hype_questions JSON", async () => {
+    const { env, aiRun } = build({
+      matches: [{ id: "c1", score: 0.9 }],
+      rows: [row("c1", { hypeQuestions: "not valid json" })],
+    });
+    await retrieve(env, "q", { gameId: "g1" });
+    const rerankCall = aiRun.mock.calls.find(([model]) => model === RERANK_MODEL);
+    const contexts = (rerankCall?.[1] as { contexts: { text: string }[] }).contexts;
+    expect(contexts[0].text).toBe("text for c1");
   });
 });

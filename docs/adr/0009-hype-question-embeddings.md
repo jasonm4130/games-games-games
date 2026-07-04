@@ -94,6 +94,20 @@ top-5 on the same vocabulary gap. If the A/B shows rescued chunks stalling at ra
 mitigation is including the blurb/matched question in the rerank context — possible because of
 D3. Not built in v1.
 
+**D8 UPDATE (2026-07-04, post-rollout): the risk bit harder than accepted — mitigation now
+built.** The v1 text assumed the permissive 0.01 floor meant a re-buried chunk "won't be
+*gated*"; measured wrong in production. Monopoly "Do I need all properties before buying a
+house?": the Houses chunk was the RRF-consensus #1 candidate, yet the reranker scored its
+prose 0.0036 against that phrasing — below the floor, so ALL candidates were gated and the
+canned refusal fired with no LLM call. The D3-enabled mitigation is implemented: the rerank
+context is now the chunk's HyPE questions + prose (`rerankContext()` in `retrieve.ts`);
+grounding/Citations still carry prose only. Same failing pair scores 0.92; the question now
+answers. Regression (120 gold Qs, local vs the prose-only deploy): catalogue MRR@5 80.4%→84.6%,
+common Hit-Rate@5 68.3%→90.0%, Catan-FAQ Hit-Rate@5 72.2%→83.3%, Recall@20 unchanged everywhere
+(pure reranking gain), false-refusals 0/120, and the 12Q unanswerable set passes the gate at an
+identical 10/12 before/after — no OOS loosening. This also explains most of the rollout-day
+"Catan-18 dip" vs the shadow A/B (72.2 vs 88.9): re-burying, not Vectorize indexing lag.
+
 ## Success criteria
 
 1. **[oracle]** `pnpm check` passes on the branch.
