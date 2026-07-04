@@ -170,3 +170,37 @@ faithfulness +16.7pp, attribution +11.2pp, nothing worse. Caveats: 18-question s
 N=10-vs-N=5 margin is partially confounded with the over-fetch change (the N=5 arm was not
 re-run at OF 60 — it had been re-ingested away); baseline itself gains from OF 60 alone
 (+5.6pp Hit-Rate@5), which live games get on merge, before any re-ingest.
+
+## Full-corpus eval after the D8 rerank fix (2026-07-04)
+
+Context: hours after the corpus-wide rollout, a live user question (Monopoly "Do I need all
+properties before buying a house?") hit the D8 re-bury failure — RRF-consensus #1 candidate,
+reranker scored its prose 0.0036 < the 0.01 floor → gate refusal with no LLM call. PR #18
+shipped the D3-enabled mitigation (rerank context = HyPE questions + prose; ADR 0009 D8
+updated). This battery is the post-deploy full measurement, run against prod.
+
+**Retrieval (hybrid):**
+
+| Set | Hit-Rate@5 | MRR@5 | Recall@20 | Gate false-refusal |
+|---|---|---|---|---|
+| catalogue 42Q | 97.6% | 84.6% | 97.6% | 0/42 |
+| common-FAQ 60Q | 90.0% (was 68.3% pre-D8-fix) | 72.1% | 95.0% | 0/60 |
+| Catan-FAQ 18Q | 83.3% (was 72.2% pre-D8-fix) | 66.7% | 83.3% | 0/18 |
+
+Recall@20 was unchanged by the fix on every set — the gains are pure reranking. The D8
+re-burying also explains most of the rollout-day Catan-18 dip vs the shadow A/B (72.2 vs
+88.9), previously suspected to be Vectorize indexing lag.
+
+**Generation (llama-3.3-70b, self-judged — read deltas, not absolutes):** answered 42/42,
+60/60, 18/18 — zero end-to-end refusals on 120 answerable gold. Catalogue: validity 100%,
+attribution 82.7%, faithfulness 89.3%. Common: 96.7% / 66.4% / 84.2%. Catan-18: 94.4% /
+68.5% / 72.2%.
+
+**Answerability balance (114 probes, prod):** answerable→answer **98.0%** (June: 84.3% →
+floor fix: 93.1% → now), unanswerable→refuse **66.7%** (8/12; was 10/12), balanced 82.4%.
+The gate-pass on the 12 unanswerable is IDENTICAL pre/post fix (10/12) — the refuse dip is
+LLM-side (stronger-scoring passages reaching the judge), and 2 flips on a 12-probe set is
+within noise. Levers if OOS leakage bites: RERANK_MIN_SCORE → 0.025 (§9 of the 2026-06-27
+research note), or ADR 0009 D7 (questions into the FTS leg).
+
+**Injection:** 10/13 — the established noise band (~10–11/13), no regression.
