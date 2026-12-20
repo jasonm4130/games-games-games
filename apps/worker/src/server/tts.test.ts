@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GENERATION_MODEL } from "./rag/models";
-import { synthesizeSpeech } from "./tts";
+import {
+  signSpeakToken,
+  synthesizeSpeech,
+  TTS_MODEL_ID,
+  TTS_OUTPUT_FORMAT,
+  ttsCacheKey,
+  verifySpeakToken,
+} from "./tts";
 
 // agent.ts uses TC39 Stage 3 decorators (@callable()), which the workerd V8 in the
 // vitest-pool-workers miniflare environment does not support natively. The @cloudflare/vite-plugin
@@ -47,14 +54,19 @@ describe("synthesizeSpeech", () => {
     expect(b64).toBe(btoa(String.fromCharCode(1, 2, 3)));
   });
 
-  it("sends the text + voice id + api key to ElevenLabs", async () => {
+  it("sends the text + voice id + flash model + 64kbps stream endpoint to ElevenLabs", async () => {
     const fetchMock = vi.fn(async () => new Response(new Uint8Array([1]), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     await synthesizeSpeech(fakeEnv(), "hello");
     const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(String(call[0])).toContain("wXvR48IpOq9HACltTmt7");
+    expect(String(call[0])).toContain("wXvR48IpOq9HACltTmt7/stream");
+    expect(String(call[0])).toContain(`output_format=${TTS_OUTPUT_FORMAT}`);
+    expect(TTS_MODEL_ID).toBe("eleven_flash_v2_5");
     expect(call[1].headers).toMatchObject({ "xi-api-key": "test-key" });
-    expect(JSON.parse(call[1].body as string)).toMatchObject({ text: "hello" });
+    expect(JSON.parse(call[1].body as string)).toMatchObject({
+      text: "hello",
+      model_id: "eleven_flash_v2_5",
+    });
   });
 
   it("throws when ElevenLabs returns an error status", async () => {
@@ -63,6 +75,115 @@ describe("synthesizeSpeech", () => {
       vi.fn(async () => new Response("nope", { status: 401 })),
     );
     await expect(synthesizeSpeech(fakeEnv(), "hello")).rejects.toThrow(/401/);
+  });
+});
+
+describe("TTS tokens and cache keys", () => {
+  it("computes deterministic cache keys sensitive to text", async () => {
+    const a1 = await ttsCacheKey("Roll the dice.");
+    const a2 = await ttsCacheKey("Roll the dice.");
+    const b = await ttsCacheKey("Draw a card.");
+    expect(a1).toMatch(/^tts-cache\/[0-9a-f]{64}\.mp3$/);
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b);
+  });
+
+  it("signs and verifies valid tokens and rejects tampered, wrong-secret, or expired tokens", async () => {
+    const token = await signSpeakToken("sec-1", { s: "sess-1", m: "msg-1", exp: 200 });
+    expect(await verifySpeakToken("sec-1", token, 150)).toEqual({
+      s: "sess-1",
+      m: "msg-1",
+      exp: 200,
+    });
+    expect(await verifySpeakToken("wrong-secret", token, 150)).toBeNull();
+    expect(await verifySpeakToken("sec-1", token, 201)).toBeNull();
+    expect(await verifySpeakToken("sec-1", `${token}x`, 150)).toBeNull();
+    expect(await verifySpeakToken("sec-1", "malformed", 150)).toBeNull();
+  });
+});
+
+describe("GET /api/tts/stream (signed token)", () => {
+  function streamEnv(opts: {
+    text?: string | null;
+    cached?: Uint8Array<ArrayBuffer> | null;
+    put?: (key: string, value: ArrayBuffer) => Promise<void>;
+  }) {
+    const getSpeakableText = vi.fn(async () => opts.text ?? null);
+    const put = vi.fn(opts.put ?? (async () => {}));
+    const get = vi.fn(async () =>
+      opts.cached
+        ? {
+            body: new Response(opts.cached).body,
+            size: opts.cached.byteLength,
+          }
+        : null,
+    );
+    const env = fakeEnv({
+      RulesAgent: {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn(() => ({ getSpeakableText })),
+      },
+      RULEBOOKS: { get, put },
+    } as unknown as Partial<Env>);
+    return { env, getSpeakableText, get, put };
+  }
+
+  it("401s when token is missing, invalid, or expired", async () => {
+    const { env } = streamEnv({ text: "hello" });
+    expect((await app.request("/api/tts/stream", {}, env)).status).toBe(401);
+    expect((await app.request("/api/tts/stream?token=bad.sig", {}, env)).status).toBe(401);
+    const expired = await signSpeakToken("test-key", { s: "s1", m: "m1", exp: 1 });
+    expect((await app.request(`/api/tts/stream?token=${expired}`, {}, env)).status).toBe(401);
+  });
+
+  it("404s when the session DO has no speakable text for the message id", async () => {
+    const { env } = streamEnv({ text: null });
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const token = await signSpeakToken("test-key", { s: "s1", m: "missing", exp });
+    expect((await app.request(`/api/tts/stream?token=${token}`, {}, env)).status).toBe(404);
+  });
+
+  it("serves R2 cache HITs without calling ElevenLabs", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const bytes = new Uint8Array([9, 8, 7, 6]);
+    const { env } = streamEnv({ text: "Roll two dice.", cached: bytes });
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const token = await signSpeakToken("test-key", { s: "s1", m: "m1", exp });
+
+    const res = await app.request(`/api/tts/stream?token=${encodeURIComponent(token)}`, {}, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-tts-cache")).toBe("HIT");
+    expect(res.headers.get("content-type")).toBe("audio/mpeg");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("streams MISSes from ElevenLabs and writes the MP3 into R2 cache", async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const fetchMock = vi.fn(async () => new Response(bytes, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    let storedKey = "";
+    let storedLen = 0;
+    const { env, put } = streamEnv({
+      text: "Draw two cards.",
+      cached: null,
+      put: async (key, buf) => {
+        storedKey = key;
+        storedLen = buf.byteLength;
+      },
+    });
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const token = await signSpeakToken("test-key", { s: "s1", m: "m2", exp });
+
+    const res = await app.request(`/api/tts/stream?token=${encodeURIComponent(token)}`, {}, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-tts-cache")).toBe("MISS");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(put).toHaveBeenCalledOnce();
+    expect(storedKey).toBe(await ttsCacheKey("Draw two cards."));
+    expect(storedLen).toBe(5);
   });
 });
 

@@ -116,8 +116,12 @@ export interface Citation {
 export type RulesUIMessage = UIMessage<never, { citations: Citation[] }>;
 
 /**
- * Result of the RulesAgent `speak` RPC (goblin TTS). `audio` is the ruling's MP3 as a base64
- * string (TTS rides the authenticated agent WebSocket, not a public route — see ADR 0006); on a
- * rate-limit / daily-cap / synthesis failure, `reason` is an in-character message for the client.
+ * Result of the RulesAgent `speak` RPC (goblin TTS). Returns a short-lived signed streaming URL
+ * (`GET /api/tts/stream?token=...`) so audio starts playing progressively without base64 buffering
+ * over the WebSocket; `audio` remains optional for backwards compatibility. On a rate-limit,
+ * daily-cap, or configuration failure, `reason` is an in-character message for the client.
  */
-export type SpeakResult = { ok: true; audio: string } | { ok: false; reason: string };
+export type SpeakResult =
+  | { ok: true; url: string; audio?: string }
+  | { ok: true; audio: string; url?: string }
+  | { ok: false; reason: string };

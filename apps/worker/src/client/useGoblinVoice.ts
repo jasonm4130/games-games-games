@@ -14,7 +14,15 @@ export interface GoblinVoice {
   stop: () => void;
 }
 
-/** Decode a base64 MP3 (from the agent `speak` RPC) into a Blob for playback. */
+const STREAM_URL_CACHE_MS = 50_000; // slightly under the server's 60s signed token TTL
+
+interface CachedSource {
+  src: string;
+  /** Epoch ms when a signed streaming URL expires; undefined for persistent blob URLs. */
+  expiresAt?: number;
+}
+
+/** Decode a base64 MP3 (legacy fallback) into a Blob for playback. */
 function base64ToBlob(base64: string, type: string): Blob {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -23,9 +31,10 @@ function base64ToBlob(base64: string, type: string): Blob {
 }
 
 /**
- * Owns a single <audio> element and plays a goblin ruling via the RulesAgent `speak` RPC (there is
- * no public TTS route — the audio rides the authenticated agent WebSocket). One thing speaks at a
- * time. `speak` resolves a message id to its MP3 (base64) or an in-character failure reason.
+ * Owns a single <audio> element and plays a goblin ruling via the RulesAgent `speak` RPC.
+ * Uses progressive HTTP streaming (`GET /api/tts/stream?token=...`) for fast time-to-first-audio,
+ * caches active signed URLs in-session for instant replays within the token window (after which
+ * `speak` hits the server R2 cache at 0 credits), and falls back to base64 if provided.
  */
 export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult>): GoblinVoice {
   const speakRef = useRef(speak);
@@ -33,7 +42,8 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     speakRef.current = speak; // keep the latest stub without re-creating `toggle`
   }, [speak]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const urlRef = useRef<string | null>(null);
+  const cacheRef = useRef<Map<string, CachedSource>>(new Map());
+  const blobUrlsRef = useRef<string[]>([]);
   const genRef = useRef(0); // bumped on every stop()/toggle; stale in-flight requests no-op
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -45,10 +55,6 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
       audioRef.current.src = "";
       audioRef.current = null;
     }
-    if (urlRef.current) {
-      URL.revokeObjectURL(urlRef.current);
-      urlRef.current = null;
-    }
   }, []);
 
   const stop = useCallback(() => {
@@ -57,6 +63,24 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     setSpeakingId(null);
     setLoadingId(null);
   }, [teardown]);
+
+  const playSource = useCallback(
+    async (id: string, src: string, gen: number) => {
+      const audio = new Audio(src);
+      audio.onended = stop;
+      audio.onerror = stop;
+      audioRef.current = audio;
+      await audio.play();
+      if (gen !== genRef.current) {
+        audio.pause();
+        audio.src = "";
+        return;
+      }
+      setLoadingId(null);
+      setSpeakingId(id);
+    },
+    [stop],
+  );
 
   const toggle = useCallback(
     (id: string) => {
@@ -70,6 +94,17 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
       const gen = genRef.current; // this request's generation; a newer stop()/toggle supersedes it
       setLoadingId(id);
 
+      const cached = cacheRef.current.get(id);
+      if (cached && (!cached.expiresAt || cached.expiresAt > Date.now())) {
+        playSource(id, cached.src, gen).catch(() => {
+          if (gen !== genRef.current) return;
+          cacheRef.current.delete(id);
+          setLoadingId(null);
+          setErrorId(id);
+        });
+        return;
+      }
+
       speakRef
         .current(id)
         .then(async (result) => {
@@ -79,21 +114,20 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
             setErrorId(id);
             return;
           }
-          const url = URL.createObjectURL(base64ToBlob(result.audio, "audio/mpeg"));
-          const audio = new Audio(url);
-          audio.onended = stop;
-          audio.onerror = stop;
-          urlRef.current = url;
-          audioRef.current = audio;
-          await audio.play();
-          if (gen !== genRef.current) {
-            // superseded during the play() gap — clean up our own resources, touch no shared state
-            audio.pause();
-            URL.revokeObjectURL(url);
+          let src: string;
+          if (result.url) {
+            src = result.url;
+            cacheRef.current.set(id, { src, expiresAt: Date.now() + STREAM_URL_CACHE_MS });
+          } else if (result.audio) {
+            src = URL.createObjectURL(base64ToBlob(result.audio, "audio/mpeg"));
+            blobUrlsRef.current.push(src);
+            cacheRef.current.set(id, { src });
+          } else {
+            setLoadingId(null);
+            setErrorId(id);
             return;
           }
-          setLoadingId(null);
-          setSpeakingId(id);
+          await playSource(id, src, gen);
         })
         .catch(() => {
           if (gen !== genRef.current) return; // ignore superseded requests
@@ -101,10 +135,17 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
           setErrorId(id);
         });
     },
-    [speakingId, loadingId, stop],
+    [speakingId, loadingId, stop, playSource],
   );
 
-  useEffect(() => teardown, [teardown]); // stop on unmount
+  useEffect(() => {
+    const blobUrls = blobUrlsRef.current;
+    return () => {
+      teardown();
+      for (const url of blobUrls) URL.revokeObjectURL(url);
+      blobUrls.length = 0;
+    };
+  }, [teardown]);
 
   return { speakingId, loadingId, errorId, toggle, stop };
 }
