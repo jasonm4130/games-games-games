@@ -444,5 +444,53 @@
       "Any player who plays all seven of their tiles in a single turn scores a premium of 50 points in addition to their regular score"
     ],
     "category": "scoring"
+  },
+  {
+    "game": "Flip 7",
+    "query": "how do you win Flip 7?",
+    "expectedTextIncludes": ["first player to score 200 points", "most points wins"],
+    "category": "win"
+  },
+  {
+    "game": "Flip 7",
+    "query": "how many cards are in Flip 7?",
+    "expectedTextIncludes": ["94 cards"],
+    "category": "components"
+  },
+  {
+    "game": "Flip 7",
+    "query": "what bonus do you get for flipping 7 unique numbers?",
+    "expectedTextIncludes": ["15 bonus points"],
+    "category": "scoring"
+  },
+  {
+    "game": "Flip 7",
+    "query": "how do you set up and start a round of Flip 7?",
+    "expectedTextIncludes": ["choose a player to be the dealer"],
+    "category": "setup"
+  },
+  {
+    "game": "The Mind",
+    "query": "how many cards are in The Mind?",
+    "expectedTextIncludes": ["100 number cards"],
+    "category": "components"
+  },
+  {
+    "game": "The Mind",
+    "query": "how do you play with 2 players?",
+    "expectedTextIncludes": ["2 players: levels 1-12"],
+    "category": "players"
+  },
+  {
+    "game": "The Mind",
+    "query": "can you talk or give hints to each other?",
+    "expectedTextIncludes": ["no secret signs"],
+    "category": "action"
+  },
+  {
+    "game": "The Mind",
+    "query": "how do you win The Mind?",
+    "expectedTextIncludes": ["collective victory"],
+    "category": "win"
   }
 ]

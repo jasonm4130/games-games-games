@@ -1,0 +1,62 @@
+[
+  {
+    "game": "Flip 7",
+    "priorQuery": "What happens if I draw a duplicate number while holding Second Chance?",
+    "query": "What if I get dealt a second one?",
+    "expectedTextIncludes": ["only have one second chance card"]
+  },
+  {
+    "game": "Flip 7",
+    "priorQuery": "How do you score modifier cards in Flip 7?",
+    "query": "What about the x2 one?",
+    "expectedTextIncludes": ["multiply the sum of your number cards x2"]
+  },
+  {
+    "game": "The Mind",
+    "priorQuery": "How many levels do you play in a 2-player game of The Mind?",
+    "query": "What about 3 players?",
+    "expectedTextIncludes": ["3 players: levels 1-10"]
+  },
+  {
+    "game": "The Mind",
+    "priorQuery": "How many levels do you play in a 2-player game of The Mind?",
+    "query": "And 4?",
+    "expectedTextIncludes": ["4 players: levels 1-8"]
+  },
+  {
+    "game": "Monopoly",
+    "priorQuery": "How do you get out of Jail in Monopoly?",
+    "query": "How much is the fine?",
+    "expectedTextIncludes": ["a fine of $50 before you roll"]
+  },
+  {
+    "game": "Catan",
+    "priorQuery": "What is the trade rate at a generic harbor versus a special harbor in Catan?",
+    "query": "What about a special one?",
+    "expectedTextIncludes": ["Special Harbor (2:1): There is"]
+  },
+  {
+    "game": "Sushi Go!",
+    "priorQuery": "How many cards are dealt in a 5-player game?",
+    "query": "What about 4 players?",
+    "expectedTextIncludes": ["In a 4 player game, deal 8 cards to each player"]
+  },
+  {
+    "game": "The Quacks of Quedlinburg",
+    "priorQuery": "How many chips can you buy per turn?",
+    "query": "Can they be the same color?",
+    "expectedTextIncludes": ["buying 2 chips, they cannot be the same color"]
+  },
+  {
+    "game": "Exploding Kittens",
+    "priorQuery": "What happens if someone plays an Attack card on me?",
+    "query": "What if I play one back?",
+    "expectedTextIncludes": ["new target must take any remaining turns plus the number of"]
+  },
+  {
+    "game": "Euchre",
+    "priorQuery": "How many points does the defending team score if the making team is euchred?",
+    "query": "And if they take zero tricks?",
+    "expectedTextIncludes": ["the making team takes zero tricks"]
+  }
+]

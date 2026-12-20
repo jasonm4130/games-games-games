@@ -19,7 +19,9 @@ export const games = sqliteTable("games", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   edition: text("edition"),
-  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
 });
 
 export const documents = sqliteTable("documents", {
@@ -37,7 +39,9 @@ export const documents = sqliteTable("documents", {
     .default("pending"),
   chunksCount: integer("chunks_count"),
   ingestedAt: text("ingested_at"),
-  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
 });
 
 export const chunks = sqliteTable("chunks", {
@@ -58,7 +62,9 @@ export const chunks = sqliteTable("chunks", {
   // Vectors are stored separately in Vectorize with id suffix `${chunkId}#q${i}` (ADR 0009).
   // Not indexed by chunks_fts (the FTS triggers remain contextual over text/context_blurb/heading_path).
   hypeQuestions: text("hype_questions"),
-  createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
 });
 
 export const dailyUsage = sqliteTable("daily_usage", {

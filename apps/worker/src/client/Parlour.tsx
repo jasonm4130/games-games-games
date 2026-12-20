@@ -1,21 +1,28 @@
 import type { ReactNode } from "react";
-import { GoblinStage } from "./Goblin";
+import { GoblinAvatar, GoblinStage } from "./Goblin";
 
 interface Props {
-  /** The mono pill in the masthead, e.g. "Pick a game" or "In session · Catan". */
   stepLabel: string;
-  /** The italic line the goblin "says" from the speech ribbon, scoped to the current view. */
   ribbon: string;
-  /** Opens the stage goblin's mouth while a ruling is read aloud. */
   speaking: boolean;
+  thinking?: boolean;
+  compactMobile?: boolean;
   children: ReactNode;
 }
 
 /**
  * The persistent parlour shell shared by the picker and the chat: masthead, a sticky left stage
- * with the bobbing goblin and his speech ribbon, and a right panel slot for the active view.
+ * with the bobbing goblin and his speech ribbon (collapsing to a horizontal strip on mobile chat),
+ * and a right panel slot for the active view.
  */
-export function Parlour({ stepLabel, ribbon, speaking, children }: Props) {
+export function Parlour({
+  stepLabel,
+  ribbon,
+  speaking,
+  thinking = false,
+  compactMobile = false,
+  children,
+}: Props) {
   return (
     <div className="shell">
       <div className="shell__inner">
@@ -40,7 +47,7 @@ export function Parlour({ stepLabel, ribbon, speaking, children }: Props) {
         </header>
 
         <main className="stagewrap">
-          <section className="stage-col">
+          <section className={compactMobile ? "stage-col stage-col--compact" : "stage-col"}>
             <div className="stage">
               <div className="stage__halftone" aria-hidden="true" />
               <span className="stage__spark" aria-hidden="true">
@@ -49,13 +56,16 @@ export function Parlour({ stepLabel, ribbon, speaking, children }: Props) {
               <span className="stage__spark stage__spark--tw" aria-hidden="true">
                 ✦
               </span>
-              <GoblinStage speaking={speaking} />
+              <GoblinStage speaking={speaking} thinking={thinking} />
             </div>
 
             <div className="ribbon">
               <div className="ribbon__tail" aria-hidden="true" />
-              <div className="ribbon__label">◆ The Goblin says</div>
-              <p className="ribbon__text">{ribbon}</p>
+              <GoblinAvatar className="ribbon__mini" />
+              <div className="ribbon__body">
+                <div className="ribbon__label">◆ The Goblin says</div>
+                <p className="ribbon__text">{ribbon}</p>
+              </div>
             </div>
           </section>
 

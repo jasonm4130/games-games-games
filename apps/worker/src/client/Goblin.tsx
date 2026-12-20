@@ -15,8 +15,14 @@ const CREAM = "#fdfaf0";
 
 const abs: CSSProperties = { position: "absolute" };
 
-/** The big bobbing goblin on the stage. `speaking` opens the mouth while a ruling is read aloud. */
-export function GoblinStage({ speaking = false }: { speaking?: boolean }) {
+/** The big bobbing goblin on the stage. `speaking` opens the mouth; `thinking` squints in focus. */
+export function GoblinStage({
+  speaking = false,
+  thinking = false,
+}: {
+  speaking?: boolean;
+  thinking?: boolean;
+}) {
   return (
     <div
       aria-hidden="true"
@@ -24,7 +30,7 @@ export function GoblinStage({ speaking = false }: { speaking?: boolean }) {
         position: "relative",
         width: "260px",
         height: "300px",
-        animation: "bob 4.2s ease-in-out infinite",
+        animation: thinking ? "bob 1.9s ease-in-out infinite" : "bob 4.2s ease-in-out infinite",
       }}
     >
       {/* ears */}
@@ -162,12 +168,13 @@ export function GoblinStage({ speaking = false }: { speaking?: boolean }) {
         style={{
           ...abs,
           left: "73px",
-          top: "106px",
+          top: thinking ? "113px" : "106px",
           width: "34px",
           height: "7px",
           background: INK,
           borderRadius: "5px",
-          transform: "rotate(-15deg)",
+          transform: thinking ? "rotate(-22deg)" : "rotate(-15deg)",
+          transition: "top 0.18s ease, transform 0.18s ease",
           zIndex: 5,
         }}
       />
@@ -175,12 +182,13 @@ export function GoblinStage({ speaking = false }: { speaking?: boolean }) {
         style={{
           ...abs,
           left: "151px",
-          top: "110px",
+          top: thinking ? "114px" : "110px",
           width: "34px",
           height: "7px",
           background: INK,
           borderRadius: "5px",
-          transform: "rotate(9deg)",
+          transform: thinking ? "rotate(18deg)" : "rotate(9deg)",
+          transition: "top 0.18s ease, transform 0.18s ease",
           zIndex: 5,
         }}
       />

@@ -12,7 +12,7 @@ import { createWorkersAI } from "workers-ai-provider";
 import type { GameSummary, RulesAgentState, RulesUIMessage, SpeakResult } from "../shared/types";
 import { retrieveWithFollowup, speakableText, toCitations } from "./agent-core";
 import { db } from "./db";
-import { dailyUsage, games, ttsDailyUsage } from "./db/schema";
+import { dailyUsage, ttsDailyUsage } from "./db/schema";
 import { formatGrounding, userTexts } from "./rag/context";
 import { dedupeDoubledTextMiddleware } from "./rag/dedupe-stream";
 import { GENERATION_MODEL } from "./rag/models";
@@ -50,10 +50,31 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
   @callable()
   async listGames(): Promise<GameSummary[]> {
     try {
-      return await db(this.env)
-        .select({ id: games.id, name: games.name, edition: games.edition })
-        .from(games)
-        .orderBy(games.name);
+      const rows = await db(this.env).all<{
+        id: string;
+        name: string;
+        edition: string | null;
+        documentCount: number;
+        expansionCount: number;
+      }>(sql`
+        SELECT
+          g.id AS id,
+          g.name AS name,
+          g.edition AS edition,
+          COUNT(d.id) AS documentCount,
+          SUM(CASE WHEN d.kind = 'expansion' THEN 1 ELSE 0 END) AS expansionCount
+        FROM games g
+        LEFT JOIN documents d ON d.game_id = g.id AND d.status = 'ready'
+        GROUP BY g.id
+        ORDER BY g.name
+      `);
+      return rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        edition: r.edition,
+        documentCount: Number(r.documentCount ?? 0),
+        expansionCount: Number(r.expansionCount ?? 0),
+      }));
     } catch {
       return [];
     }
@@ -210,6 +231,9 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
       system: buildRulesSystemPrompt(gameName, grounding),
       messages,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
+      // Disable reasoning tokens on DeepSeek v4.1 Flash so streaming starts immediately and
+      // keeps the full output budget for the goblin's ruling.
+      providerOptions: { "workers-ai": { reasoning_effort: "none" } },
       abortSignal: options?.abortSignal,
     });
 

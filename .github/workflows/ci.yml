@@ -5,19 +5,40 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  TURBO_API: ${{ vars.TURBO_REMOTE_CACHE_API }}
+  TURBO_TEAM: team_games_games_games
+  TURBO_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.TURBO_REMOTE_CACHE_TOKEN || '' }}
+  TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+  TURBO_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TURBO_REMOTE_CACHE_API != '' && secrets.TURBO_REMOTE_CACHE_TOKEN != '' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY != '' && 'local:rw,remote:rw' || 'local:rw' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22 # pnpm 11 requires Node >=22.13 (and node:sqlite needs 22+)
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Biome (lint + format) + tsc typecheck.
+      # Oxlint + Oxfmt + Turborepo typecheck.
       - run: pnpm check
-      # Vitest on the Cloudflare Workers pool.
+      # Vitest via Turborepo (worker on Workers pool + operator-scripts on Node pool).
       - run: pnpm test
       # `pnpm build` is intentionally omitted: it needs live Cloudflare bindings (Vectorize, D1).
+
+  rulebook-prep:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/rulebook-prep
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      # Deterministic clean.py unit tests do not require heavy Docling/Marker deps.
+      - run: uv run --no-project --with pytest --with "unstructured>=0.23.1" pytest lib/

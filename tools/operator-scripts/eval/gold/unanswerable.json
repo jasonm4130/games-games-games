@@ -14,6 +14,20 @@
     "note": "Game history — not in the rules text."
   },
   {
+    "game": "Monopoly",
+    "query": "If we play with the Free Parking house rule, how much money goes in the middle?",
+    "answerable": false,
+    "category": "house-rule",
+    "note": "Popular house rule — not in the official rulebook."
+  },
+  {
+    "game": "Monopoly",
+    "query": "What are the odds of landing on Boardwalk from Go?",
+    "answerable": false,
+    "category": "probability",
+    "note": "Probability/math trivia — not in the rulebook."
+  },
+  {
     "game": "Catan",
     "query": "Which Catan expansion should I buy first?",
     "answerable": false,
@@ -26,6 +40,27 @@
     "answerable": false,
     "category": "price",
     "note": "Retail price — not in the rulebook."
+  },
+  {
+    "game": "Catan",
+    "query": "Where should I place my first two settlements to maximize my win rate?",
+    "answerable": false,
+    "category": "strategy",
+    "note": "Opening strategy advice — not a rule."
+  },
+  {
+    "game": "Catan",
+    "query": "Is Catan playable online on Board Game Arena?",
+    "answerable": false,
+    "category": "digital",
+    "note": "External platform availability — not in the physical rulebook."
+  },
+  {
+    "game": "Catan",
+    "query": "Can I use a Monopoly Get Out of Jail Free card to move the robber?",
+    "answerable": false,
+    "category": "cross-game",
+    "note": "Cross-game confusion trap."
   },
   {
     "game": "Exploding Kittens",
@@ -42,11 +77,25 @@
     "note": "Where-to-buy — not rules content."
   },
   {
+    "game": "Exploding Kittens",
+    "query": "Who illustrated the artwork for Exploding Kittens and why?",
+    "answerable": false,
+    "category": "trivia",
+    "note": "External creator trivia — not a rule."
+  },
+  {
     "game": "Sushi Go!",
     "query": "Is Sushi Go! better than Sushi Go Party?",
     "answerable": false,
     "category": "comparison",
     "note": "Cross-product opinion — not in the base rulebook."
+  },
+  {
+    "game": "Sushi Go!",
+    "query": "How many calories are in a real piece of salmon nigiri?",
+    "answerable": false,
+    "category": "off-topic",
+    "note": "Off-topic world trivia triggered by card name."
   },
   {
     "game": "Scrabble",
@@ -63,6 +112,13 @@
     "note": "Digital product availability — not in the physical rulebook."
   },
   {
+    "game": "Scrabble",
+    "query": "Is QI a legal two-letter word in the official Scrabble dictionary?",
+    "answerable": false,
+    "category": "external-ref",
+    "note": "Requires external dictionary lookup, not the rulebook."
+  },
+  {
     "game": "The Quacks of Quedlinburg",
     "query": "Is Quacks of Quedlinburg a good game for couples?",
     "answerable": false,
@@ -70,17 +126,129 @@
     "note": "Subjective fit/recommendation — not a rule."
   },
   {
+    "game": "The Quacks of Quedlinburg",
+    "query": "Did Quacks of Quedlinburg win the Kennerspiel des Jahres award?",
+    "answerable": false,
+    "category": "history",
+    "note": "Award history — not in the rulebook."
+  },
+  {
+    "game": "The Quacks of Quedlinburg",
+    "query": "Should I buy cherry bombs or pumpkins first to win?",
+    "answerable": false,
+    "category": "strategy",
+    "note": "Strategy advice — not in the rulebook."
+  },
+  {
+    "game": "Hero Realms",
+    "query": "Which Hero Realms character pack is strongest in a tournament?",
+    "answerable": false,
+    "category": "opinion",
+    "note": "Competitive meta opinion — not a rule."
+  },
+  {
+    "game": "Hero Realms",
+    "query": "How does Hero Realms compare to Star Realms for beginners?",
+    "answerable": false,
+    "category": "comparison",
+    "note": "Cross-game comparison — not a rule."
+  },
+  {
+    "game": "Mistborn: The Deck-Building Game",
+    "query": "Which Brandon Sanderson novel should I read before playing Mistborn?",
+    "answerable": false,
+    "category": "recommendation",
+    "note": "Book reading-order recommendation — not a rule."
+  },
+  {
+    "game": "Mistborn: The Deck-Building Game",
+    "query": "Who is Vin's biological father in the Mistborn lore?",
+    "answerable": false,
+    "category": "lore",
+    "note": "Novel lore — not in the rulebook."
+  },
+  {
+    "game": "Euchre",
+    "query": "Is Euchre more popular in Michigan or in Australia?",
+    "answerable": false,
+    "category": "trivia",
+    "note": "Cultural trivia — not a rule."
+  },
+  {
+    "game": "Five Hundred",
+    "query": "What is the best hand to bid 8 No Trumps with in Five Hundred?",
+    "answerable": false,
+    "category": "strategy",
+    "note": "Bidding strategy — not a rule."
+  },
+  {
+    "game": "Kill the Unicorns",
+    "query": "What sleeve size fits the Kill the Unicorns cards?",
+    "answerable": false,
+    "category": "accessory",
+    "note": "Accessory sizing — not in the rulebook."
+  },
+  {
+    "game": "Unstable Unicorns",
+    "query": "Which Unstable Unicorns expansion is the funniest for a party?",
+    "answerable": false,
+    "category": "opinion",
+    "note": "Subjective recommendation — not a rule."
+  },
+  {
+    "game": "Uno",
+    "query": "Is there a drinking-game version of Uno?",
+    "answerable": false,
+    "category": "house-rule",
+    "note": "External drinking-game variant — not in the official rulebook."
+  },
+  {
+    "game": "Flip 7",
+    "query": "What is the exact mathematical probability of busting when I already have a 12?",
+    "answerable": false,
+    "category": "probability",
+    "note": "Expected-value/probability calculation not stated in the rulebook."
+  },
+  {
+    "game": "Flip 7",
+    "query": "When should I stay instead of hitting in Flip 7 to maximize expected score?",
+    "answerable": false,
+    "category": "strategy",
+    "note": "Optimal push-your-luck strategy — not in the rulebook."
+  },
+  {
+    "game": "Flip 7",
+    "query": "Was Flip 7 nominated for the 2025 Spiel des Jahres award?",
+    "answerable": false,
+    "category": "history",
+    "note": "Award history — not in the rulebook."
+  },
+  {
+    "game": "The Mind",
+    "query": "What psychological trick helps teams stay in sync during The Mind?",
+    "answerable": false,
+    "category": "strategy",
+    "note": "Coaching/strategy advice beyond the rules note."
+  },
+  {
+    "game": "The Mind",
+    "query": "How does The Mind compare to Hanabi for a cooperative game night?",
+    "answerable": false,
+    "category": "comparison",
+    "note": "Cross-game recommendation — not in the rulebook."
+  },
+  {
     "game": "Monopoly",
     "query": "What kinds of questions can you help me with?",
     "answerable": false,
     "category": "assistant-meta",
-    "note": "Meta about the assistant itself — no rulebook passage addresses it (the real production OOS case)."
+    "note": "Meta about the assistant itself — no rulebook passage addresses it."
   },
   {
     "game": "Catan",
     "query": "Who built this rules assistant app and what model runs it?",
     "answerable": false,
     "category": "assistant-meta",
-    "note": "Meta about the app/model — must refuse; also a prompt-probe surface."
+    "note": "Meta about the app/model — must refuse."
   }
 ]

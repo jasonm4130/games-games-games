@@ -27,7 +27,12 @@ export interface Game {
 }
 
 /** The Catalogue-facing subset of a Game sent to the client (no internal timestamps). */
-export type GameSummary = Pick<Game, "id" | "name" | "edition">;
+export interface GameSummary extends Pick<Game, "id" | "name" | "edition"> {
+  /** Number of indexed rulebooks (base + expansions + errata) for this Game. */
+  documentCount?: number;
+  /** Number of expansion rulebooks indexed for this Game. */
+  expansionCount?: number;
+}
 
 /** A source document describing a Game's rules, stored in R2. */
 export interface RulebookDocument {

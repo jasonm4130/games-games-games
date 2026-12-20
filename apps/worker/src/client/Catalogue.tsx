@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { type CSSProperties, useMemo, useState } from "react";
 import type { GameSummary } from "../shared/types";
 import { tokenColorFor } from "./theme";
 
@@ -10,7 +10,6 @@ interface Props {
   onAbout: () => void;
 }
 
-/** A stable token shape per hoard card — rotates three silhouettes for variety on the shelf. */
 const TOKEN_SHAPES = ["9px", "50%", "9px 9px 9px 22px"];
 
 function tokenShape(id: string): string {
@@ -19,17 +18,59 @@ function tokenShape(id: string): string {
   return TOKEN_SHAPES[((hash % TOKEN_SHAPES.length) + TOKEN_SHAPES.length) % TOKEN_SHAPES.length];
 }
 
-/** The picker: the goblin's favourite as box art, with the rest of the hoard on the shelf below. */
+function gameMetaLabel(game: GameSummary): string {
+  const parts: string[] = [];
+  if (game.edition) parts.push(`${game.edition} ed.`);
+  const docs = game.documentCount ?? 0;
+  const exps = game.expansionCount ?? 0;
+  if (exps > 0) parts.push(`+${exps} exp.`);
+  else if (docs === 1) parts.push("Base rules");
+  else if (docs > 1) parts.push(`${docs} books`);
+  return parts.length > 0 ? parts.join(" · ") : "In the hoard";
+}
+
+/** The picker: live search filter, featured box art, and the rest of the hoard on the shelf. */
 export function Catalogue({ games, ready, onPick, onAbout }: Props) {
-  const [featured, ...hoard] = games;
+  const [filter, setFilter] = useState("");
+  const showSearch = games.length > 6;
+
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return games;
+    return games.filter(
+      (g) => g.name.toLowerCase().includes(q) || g.edition?.toLowerCase().includes(q),
+    );
+  }, [games, filter]);
+
+  const [featured, ...hoard] = filtered;
+  const showFeatured = featured && !filter.trim();
+  const shelfGames = showFeatured ? hoard : filtered;
 
   return (
     <div className="picker">
-      <h2 className="picker__title">Choose thy game</h2>
-      <p className="picker__intro">
-        Pick a game and the goblin throws open its rulebook — ask as many questions as you like.
-        Every ruling comes with the very page.
-      </p>
+      <div className="picker__head">
+        <div>
+          <h2 className="picker__title">Choose thy game</h2>
+          <p className="picker__intro">
+            Pick a game and the goblin throws open its rulebook — ask as many questions as you like.
+            Every ruling comes with the very page.
+          </p>
+        </div>
+        {games.length > 0 ? <span className="picker__count">{games.length} games</span> : null}
+      </div>
+
+      {showSearch ? (
+        <div className="picker__searchwrap">
+          <input
+            type="search"
+            className="picker__search"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Find a game on the shelf… (e.g. Flip 7, Catan)"
+            aria-label="Filter games"
+          />
+        </div>
+      ) : null}
 
       {games.length === 0 ? (
         <p className="picker__empty">
@@ -37,29 +78,33 @@ export function Catalogue({ games, ready, onPick, onAbout }: Props) {
             ? "The shelf is bare — no games have been onboarded yet."
             : "Prising open the goblin's cabinet…"}
         </p>
+      ) : filtered.length === 0 ? (
+        <p className="picker__empty">
+          No tome matches “{filter.trim()}” — clear the search to see all {games.length} games.
+        </p>
       ) : (
         <>
-          <button type="button" className="featured" onClick={() => onPick(featured.id)}>
-            <span className="featured__token">
-              <span className="featured__token-dot" />
-            </span>
-            <span className="featured__body">
-              <span className="featured__kicker">★ The goblin's favourite</span>
-              <span className="featured__name">{featured.name}</span>
-              <span className="featured__blurb">
-                {featured.edition
-                  ? `${featured.edition} edition — every rule indexed, cited to the page.`
-                  : "Every rule indexed — ask, and he cites you the page."}
+          {showFeatured ? (
+            <button type="button" className="featured" onClick={() => onPick(featured.id)}>
+              <span className="featured__token">
+                <span className="featured__token-dot" />
               </span>
-            </span>
-            <span className="featured__enter">Enter →</span>
-          </button>
+              <span className="featured__body">
+                <span className="featured__kicker">★ The goblin's favourite</span>
+                <span className="featured__name">{featured.name}</span>
+                <span className="featured__blurb">
+                  {gameMetaLabel(featured)} — every rule indexed, cited to the page.
+                </span>
+              </span>
+              <span className="featured__enter">Enter →</span>
+            </button>
+          ) : null}
 
-          {hoard.length > 0 ? (
+          {shelfGames.length > 0 ? (
             <>
-              <div className="picker__shelf-label">◆ More in the hoard</div>
+              {showFeatured ? <div className="picker__shelf-label">◆ More in the hoard</div> : null}
               <div className="hoard">
-                {hoard.map((game) => (
+                {shelfGames.map((game) => (
                   <button
                     type="button"
                     key={game.id}
@@ -76,9 +121,7 @@ export function Catalogue({ games, ready, onPick, onAbout }: Props) {
                       }
                     />
                     <span className="hoardcard__name">{game.name}</span>
-                    <span className="hoardcard__meta">
-                      {game.edition ? `${game.edition} ed.` : "In the hoard"}
-                    </span>
+                    <span className="hoardcard__meta">{gameMetaLabel(game)}</span>
                   </button>
                 ))}
               </div>

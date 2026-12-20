@@ -2,10 +2,11 @@
   "name": "operator-scripts",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Offline operator tooling: ingest, eval, gold-set drafting, injection eval (not shipped to the Worker).",
+  "type": "module",
   "scripts": {
     "ingest": "tsx ingest.ts",
+    "reenrich": "tsx reenrich.ts",
     "eval": "tsx eval.ts",
     "inject-eval": "tsx injection-eval.ts",
     "gen-gold": "tsx gen-gold.ts",
@@ -17,12 +18,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.2.0",
+    "@huggingface/transformers": "^4.3.2",
     "worker": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^25.0.0",
-    "tsx": "^4.22.4",
+    "tsx": "^4.23.16",
     "vitest": "^4.1.0"
   }
 }
