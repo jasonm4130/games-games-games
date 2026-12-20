@@ -157,3 +157,35 @@ export async function resolveCloudflareAuth(): Promise<{ accountId: string; aiTo
   if (!auth.token) fail("`wrangler auth token` returned no token — re-run `wrangler login`");
   return { accountId, aiToken: auth.token };
 }
+
+/**
+ * Bounded-concurrency order-preserving async map. Shared by operator scripts (`ingest`, `eval`,
+ * `answerability-eval`, `injection-eval`) so LLM/eval loops never serialize unnecessarily.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        results[i] = await fn(items[i] as T, i);
+      }
+    }),
+  );
+  return results;
+}
+
+/** Nearest-rank percentile over a numeric array (returns NaN for empty input). */
+export function percentile(values: number[], p: number): number {
+  if (values.length === 0) return Number.NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx] ?? Number.NaN;
+}

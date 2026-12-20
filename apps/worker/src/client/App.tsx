@@ -10,11 +10,6 @@ import { CitationModal } from "./CitationModal";
 import { Parlour } from "./Parlour";
 import { useGoblinVoice } from "./useGoblinVoice";
 
-/**
- * A per-browser-tab session id. Without an explicit `name`, every visitor shares one "default"
- * DO instance — i.e. one shared conversation (a PII leak across users). A random id per tab,
- * held in sessionStorage, isolates each Session to its own Durable Object.
- */
 function getSessionId(): string {
   const KEY = "ggg-session-id";
   let id = sessionStorage.getItem(KEY);
@@ -30,11 +25,11 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [view, setView] = useState<"catalogue" | "chat" | "about">("catalogue");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeCite, setActiveCite] = useState<{ citation: Citation; n: number } | null>(null);
+  const [activeCite, setActiveCite] = useState<{ citations: Citation[]; index: number } | null>(
+    null,
+  );
   const [sessionName] = useState(getSessionId);
 
-  // Agent name is kebab-case in the URL ("rules-agent"), not the PascalCase DO class name.
-  // `name` isolates this tab to its own DO instance (see getSessionId).
   const agent = useAgent<RulesAgent, RulesAgentState>({
     agent: "rules-agent",
     name: sessionName,
@@ -44,15 +39,11 @@ export default function App() {
     RulesUIMessage
   >({ agent });
 
-  // Goblin TTS rides the authenticated agent WebSocket (no public route): the hook calls the
-  // `speak` RPC, which returns the ruling's audio as base64 (or an in-character failure reason).
   const voice = useGoblinVoice((id) => agent.stub.speak(id));
 
   const activeGameId = agent.state?.activeGameId;
   const isStreaming = status === "streaming" || status === "submitted";
 
-  // Load the Catalogue once the agent connection is ready.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: run once on mount; the agent stub is stable for the connection.
   useEffect(() => {
     let cancelled = false;
     agent.ready
@@ -67,11 +58,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- run once on mount; the agent stub is stable for the connection.
   }, []);
 
-  // Enter a Game's chat. Switching to a different Game starts a fresh conversation; re-entering
-  // the active one keeps its history. `selectedId` drives the view immediately so there's no
-  // flicker waiting for the agent's activeGameId state to round-trip.
   function enterGame(id: string) {
     if (id !== activeGameId) clearHistory();
     setSelectedId(id);
@@ -84,8 +73,9 @@ export default function App() {
 
   const modal = activeCite ? (
     <CitationModal
-      citation={activeCite.citation}
-      n={activeCite.n}
+      citations={activeCite.citations}
+      index={activeCite.index}
+      onChangeIndex={(nextIndex) => setActiveCite({ ...activeCite, index: nextIndex })}
       onClose={() => setActiveCite(null)}
     />
   ) : null;
@@ -109,6 +99,8 @@ export default function App() {
           stepLabel={`In session · ${selectedGame.name}`}
           ribbon={ribbon}
           speaking={speaking}
+          thinking={isStreaming}
+          compactMobile
         >
           <Chat
             game={selectedGame}
@@ -127,7 +119,7 @@ export default function App() {
               voice.stop();
               setView("catalogue");
             }}
-            onOpenCitation={(citation, n) => setActiveCite({ citation, n })}
+            onOpenCitation={(citations, index) => setActiveCite({ citations, index })}
             onToggleSpeak={voice.toggle}
             speakingId={voice.speakingId}
             loadingId={voice.loadingId}

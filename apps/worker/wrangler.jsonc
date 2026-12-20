@@ -18,7 +18,7 @@
   "assets": {
     "directory": "./public",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/agents/*", "/api/*"]
+    "run_worker_first": ["/agents/*", "/api/*"],
   },
 
   // Workers AI — no local simulation, so route to the network even in dev.
@@ -27,7 +27,7 @@
   // The chat agent is a Durable Object. Agents SDK requires new_sqlite_classes
   // (NOT new_classes) for SQLite-backed state. See docs/adr/0001.
   "durable_objects": {
-    "bindings": [{ "name": "RulesAgent", "class_name": "RulesAgent" }]
+    "bindings": [{ "name": "RulesAgent", "class_name": "RulesAgent" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RulesAgent"] }],
 
@@ -49,8 +49,8 @@
       "migrations_dir": "migrations",
       // Retrieval joins remote Vectorize matches against D1, so dev must use the same remote
       // DB (like AI + Vectorize above) — a local D1 would be empty and hydrate nothing.
-      "remote": true
-    }
+      "remote": true,
+    },
   ],
 
   // Abuse/cost guardrails (public, no-login). Rate limits are enforced PER-COLO, not globally,
@@ -63,6 +63,6 @@
   "ratelimits": [
     { "name": "IP_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
     { "name": "MSG_LIMITER", "namespace_id": "1002", "simple": { "limit": 15, "period": 60 } },
-    { "name": "TTS_LIMITER", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } }
-  ]
+    { "name": "TTS_LIMITER", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } },
+  ],
 }

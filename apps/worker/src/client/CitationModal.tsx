@@ -3,19 +3,23 @@ import type { Citation } from "../shared/types";
 import { pageLabel } from "./theme";
 
 interface Props {
-  citation: Citation;
-  /** The 1-based [N] marker this Citation was rendered under. */
-  n: number;
+  citations: Citation[];
+  /** 0-based index into `citations` currently being displayed. */
+  index: number;
+  onChangeIndex: (nextIndex: number) => void;
   onClose: () => void;
 }
 
 /**
- * The full retrieved passage, presented as a torn-out rulebook page. Opened from a citation
- * chip in the chat. Accessible modal: labelled dialog, Escape + backdrop dismiss, focus moved
- * to the close button on open and restored to the trigger on close, body scroll locked while up.
+ * The full retrieved passage, presented as a torn-out rulebook page. Supports prev/next buttons
+ * and ArrowLeft / ArrowRight / Escape keyboard navigation across all citations in a ruling.
  */
-export function CitationModal({ citation, n, onClose }: Props) {
+export function CitationModal({ citations, index, onChangeIndex, onClose }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const citation = citations[index] ?? citations[0];
+  const n = index + 1;
+  const hasPrev = index > 0;
+  const hasNext = index < citations.length - 1;
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
@@ -25,6 +29,8 @@ export function CitationModal({ citation, n, onClose }: Props) {
 
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") onClose();
+      else if (event.key === "ArrowLeft" && index > 0) onChangeIndex(index - 1);
+      else if (event.key === "ArrowRight" && index < citations.length - 1) onChangeIndex(index + 1);
     }
     document.addEventListener("keydown", onKey);
 
@@ -33,7 +39,9 @@ export function CitationModal({ citation, n, onClose }: Props) {
       document.body.style.overflow = priorOverflow;
       previouslyFocused?.focus?.();
     };
-  }, [onClose]);
+  }, [onClose, onChangeIndex, index, citations.length]);
+
+  if (!citation) return null;
 
   const page = pageLabel(citation);
   const section = citation.headingPath ?? "";
@@ -41,7 +49,6 @@ export function CitationModal({ citation, n, onClose }: Props) {
 
   return (
     <div className="sheet-modal__wrap">
-      {/* Sibling button (not a wrapping div) so backdrop-dismiss is keyboard-accessible. */}
       <button
         type="button"
         className="sheet-modal__scrim"
@@ -64,6 +71,31 @@ export function CitationModal({ citation, n, onClose }: Props) {
               <span className="sheet-modal__tab">{citation.gameName}</span>
               <span className="sheet-modal__n">[{n}]</span>
               {page ? <span className="sheet-modal__page">{page}</span> : null}
+              {citations.length > 1 ? (
+                <span className="sheet-modal__pager">
+                  <button
+                    type="button"
+                    className="sheet-modal__nav"
+                    disabled={!hasPrev}
+                    onClick={() => onChangeIndex(index - 1)}
+                    aria-label="Previous citation"
+                  >
+                    ←
+                  </button>
+                  <span>
+                    {n}/{citations.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="sheet-modal__nav"
+                    disabled={!hasNext}
+                    onClick={() => onChangeIndex(index + 1)}
+                    aria-label="Next citation"
+                  >
+                    →
+                  </button>
+                </span>
+              ) : null}
             </div>
           </div>
           <button
@@ -87,7 +119,6 @@ export function CitationModal({ citation, n, onClose }: Props) {
             </>
           ) : null}
           {paragraphs.map((line, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: passage lines are static and order-stable.
             <p key={i} className="sheet-modal__p">
               {line}
             </p>

@@ -43,7 +43,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { AutoTokenizer } from "@huggingface/transformers";
 import { chunkMarkdown } from "worker/rag/chunk";
-import { EMBEDDING_MODEL } from "worker/rag/models";
+import {
+  ALL_EMBEDDING_MODELS,
+  EMBEDDING_MODEL,
+  type EmbeddingModel,
+  extractAiText,
+} from "worker/rag/models";
 import type { ChunkInput, DocumentKind } from "worker/shared/types";
 import { fetchWithRetry } from "./lib/http";
 import {
@@ -90,7 +95,7 @@ const HYPE_PARSE_ATTEMPTS = 3;
 // ── D1 / R2 / Vectorize via wrangler (shared OAuth plumbing lives in ./lib/wrangler) ───────────
 
 /** Run a write statement, ignoring output. */
-async function d1Run(sql: string): Promise<void> {
+export async function d1Run(sql: string): Promise<void> {
   await wrangler(["d1", "execute", D1_DATABASE, "--remote", "--json", "--command", sql]);
 }
 
@@ -99,7 +104,7 @@ async function d1Run(sql: string): Promise<void> {
  * rolls back on any failure, so no explicit transaction is needed — and BEGIN/COMMIT is in fact
  * rejected by D1 ("use the storage transaction API instead"), so we must not add one.
  */
-async function d1File(path: string): Promise<void> {
+export async function d1File(path: string): Promise<void> {
   await wrangler(["d1", "execute", D1_DATABASE, "--remote", "--file", path]);
 }
 
@@ -115,12 +120,15 @@ async function embedBatch(
   texts: string[],
   accountId: string,
   aiToken: string,
+  embedModel: EmbeddingModel = EMBEDDING_MODEL,
 ): Promise<number[][]> {
+  const body =
+    embedModel === "@cf/qwen/qwen3-embedding-0.6b" ? { documents: texts } : { text: texts };
   const json = await workersAiRun<{
     result: { data: number[][] };
     success: boolean;
     errors: unknown[];
-  }>(EMBEDDING_MODEL, { text: texts }, { accountId, aiToken });
+  }>(embedModel, body, { accountId, aiToken });
   if (!json.success) throw new Error(`Workers AI: ${JSON.stringify(json.errors)}`);
   return json.result.data;
 }
@@ -130,18 +138,19 @@ async function embedBatch(
 // 100-string batch can exceed the token ceiling (53 contextual chunks summed to ~82k). Pack
 // each call up to whichever limit hits first, counting tokens with the same bge-m3 tokenizer
 // used for chunking. A single chunk is always well under EMBED_MAX_TOKENS, so it never strands.
-async function embedAll(
+export async function embedAll(
   texts: string[],
   countTokens: (text: string) => number,
   accountId: string,
   aiToken: string,
+  embedModel: EmbeddingModel = EMBEDDING_MODEL,
 ): Promise<number[][]> {
   const vectors: number[][] = [];
   let batch: string[] = [];
   let batchTokens = 0;
   const flush = async (): Promise<void> => {
     if (batch.length === 0) return;
-    vectors.push(...(await embedBatch(batch, accountId, aiToken)));
+    vectors.push(...(await embedBatch(batch, accountId, aiToken, embedModel)));
     batch = [];
     batchTokens = 0;
   };
@@ -163,13 +172,13 @@ async function embedAll(
 // ── Vectorize via wrangler (upsert from an NDJSON file; delete-vectors by id) ────────────────
 // No delete-by-metadata exists, so re-ingest deletes by the old chunk ids captured from D1.
 
-interface VectorRecord {
+export interface VectorRecord {
   id: string;
   values: number[];
   metadata: Record<string, string>;
 }
 
-async function vectorizeUpsert(records: VectorRecord[], ndjsonPath: string): Promise<void> {
+export async function vectorizeUpsert(records: VectorRecord[], ndjsonPath: string): Promise<void> {
   await writeFile(ndjsonPath, records.map((record) => JSON.stringify(record)).join("\n"));
   // wrangler batches the file at --batch-size (default 1000) and returns once enqueued.
   await wrangler(["vectorize", "upsert", VECTORIZE_INDEX, "--file", ndjsonPath]);
@@ -189,7 +198,7 @@ export function expandChunkIdsWithQuestionSuffixes(
   return ids.flatMap((id) => [id, ...Array.from({ length: perChunk }, (_, i) => `${id}#q${i}`)]);
 }
 
-async function vectorizeDeleteByIds(ids: string[]): Promise<void> {
+export async function vectorizeDeleteByIds(ids: string[]): Promise<void> {
   for (let i = 0; i < ids.length; i += DELETE_BATCH) {
     await wrangler([
       "vectorize",
@@ -223,34 +232,75 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function contextualBlurbs(documentText: string, chunks: ChunkInput[]): Promise<string[]> {
-  const apiKey = requireEnv("MOONSHOT_API_KEY");
-  const system = `You situate excerpts within a tabletop rulebook to improve retrieval. Given the document below and one chunk from it, reply with ONLY a 1-2 sentence blurb naming the rule/section the chunk belongs to. Do not restate the chunk.\n\n<document>\n${documentText}\n</document>`;
-  // Moonshot returns 429 `engine_overloaded` under load; retry with backoff+jitter (extra attempts
-  // since a whole-corpus contextual run makes one call per chunk and overload can persist a while).
-  return mapWithConcurrency(chunks, KIMI_CONCURRENCY, async (chunk) => {
-    const response = await fetchWithRetry(
-      `${MOONSHOT_API}/chat/completions`,
+const WORKERS_AI_ENRICH_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
+
+async function callEnrichLlm(
+  system: string,
+  user: string,
+  opts: {
+    provider: "moonshot" | "workers-ai";
+    maxTokens: number;
+    label: string;
+    moonshotKey?: string;
+    cfAuth?: { accountId: string; aiToken: string };
+  },
+): Promise<string> {
+  if (opts.provider === "workers-ai" && opts.cfAuth) {
+    const json = await workersAiRun<{ result?: unknown }>(
+      WORKERS_AI_ENRICH_MODEL,
       {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: CONTEXTUAL_MODEL,
-          max_completion_tokens: CONTEXTUAL_MAX_TOKENS,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: `<chunk>\n${chunk.text}\n</chunk>` },
-          ],
-        }),
+        max_completion_tokens: opts.maxTokens,
+        reasoning_effort: "none",
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
       },
-      { label: "kimi contextual blurb", attempts: 8 },
+      opts.cfAuth,
     );
-    if (!response.ok) throw new Error(`Moonshot ${response.status}: ${await response.text()}`);
-    const json = (await response.json()) as {
-      choices: { message: { content: string } }[];
-    };
-    return json.choices[0]?.message?.content?.trim() ?? "";
-  });
+    return extractAiText(json.result);
+  }
+  const response = await fetchWithRetry(
+    `${MOONSHOT_API}/chat/completions`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${opts.moonshotKey ?? ""}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: CONTEXTUAL_MODEL,
+        max_completion_tokens: opts.maxTokens,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+      }),
+    },
+    { label: opts.label, attempts: 8 },
+  );
+  if (!response.ok) throw new Error(`Moonshot ${response.status}: ${await response.text()}`);
+  const json = (await response.json()) as { choices: { message: { content: string } }[] };
+  return json.choices[0]?.message?.content?.trim() ?? "";
+}
+
+async function contextualBlurbs(
+  documentText: string,
+  chunks: ChunkInput[],
+  provider: "moonshot" | "workers-ai" = "moonshot",
+  cfAuth?: { accountId: string; aiToken: string },
+): Promise<string[]> {
+  const moonshotKey = provider === "moonshot" ? requireEnv("MOONSHOT_API_KEY") : undefined;
+  const system = `You situate excerpts within a tabletop rulebook to improve retrieval. Given the document below and one chunk from it, reply with ONLY a 1-2 sentence blurb naming the rule/section the chunk belongs to. Do not restate the chunk.\n\n<document>\n${documentText}\n</document>`;
+  return mapWithConcurrency(chunks, KIMI_CONCURRENCY, async (chunk) =>
+    callEnrichLlm(system, `<chunk>\n${chunk.text}\n</chunk>`, {
+      provider,
+      maxTokens: CONTEXTUAL_MAX_TOKENS,
+      label: `${provider} contextual blurb`,
+      moonshotKey,
+      cfAuth,
+    }),
+  );
 }
 
 // ── HyPE question generation (Kimi k2.7 via Moonshot; ADR 0009) ─────────────────────────────
@@ -285,35 +335,20 @@ export function parseHypeQuestions(raw: string): string[] | null {
 async function hypeQuestionsForChunk(
   system: string,
   chunk: ChunkInput,
-  apiKey: string,
+  provider: "moonshot" | "workers-ai",
   label: string,
+  moonshotKey?: string,
+  cfAuth?: { accountId: string; aiToken: string },
 ): Promise<string[]> {
   let lastContent = "";
   for (let attempt = 0; attempt < HYPE_PARSE_ATTEMPTS; attempt++) {
-    // Moonshot returns 429 `engine_overloaded` under load; retry with backoff+jitter (extra attempts
-    // since a whole-corpus run makes one call per chunk and overload can persist a while). This is
-    // the SAME fetchWithRetry backoff contextualBlurbs uses — the outer `attempt` loop here only
-    // retries a malformed-JSON *content* (a 200 the HTTP layer sees as a success).
-    const response = await fetchWithRetry(
-      `${MOONSHOT_API}/chat/completions`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: CONTEXTUAL_MODEL,
-          // Escalate per parse retry: an empty reply usually means thinking ate the budget.
-          max_completion_tokens: HYPE_MAX_TOKENS * (attempt + 1),
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: `<chunk>\n${chunk.text}\n</chunk>` },
-          ],
-        }),
-      },
-      { label: `kimi hype questions (${label})`, attempts: 8 },
-    );
-    if (!response.ok) throw new Error(`Moonshot ${response.status}: ${await response.text()}`);
-    const json = (await response.json()) as { choices: { message: { content: string } }[] };
-    lastContent = json.choices[0]?.message?.content?.trim() ?? "";
+    lastContent = await callEnrichLlm(system, `<chunk>\n${chunk.text}\n</chunk>`, {
+      provider,
+      maxTokens: HYPE_MAX_TOKENS * (attempt + 1),
+      label: `${provider} hype questions (${label})`,
+      moonshotKey,
+      cfAuth,
+    });
     const questions = parseHypeQuestions(lastContent);
     if (questions) return questions;
     console.warn(
@@ -330,14 +365,177 @@ async function hypeQuestionsForChunk(
 const META_QUESTION_CLASS =
   "player count, playtime, age recommendation, components, or the win condition";
 
+const FULL_DOC_CONTEXT_LIMIT_CHARS = 24_000;
+
+/**
+ * Prefix a HyPE question with its source document (and heading path when present) at embed time
+ * so expansion rules and base-game rules with similar question phrasing don't collide. Stored
+ * `chunks.hype_questions` keeps the clean bare player questions for FTS5 and display.
+ */
+export function formatQuestionEmbedText(
+  documentTitle: string,
+  headingPath: string | null,
+  question: string,
+): string {
+  const title = documentTitle.trim();
+  const heading = headingPath?.trim();
+  const prefix = heading ? `${title} — ${heading}` : title;
+  return prefix ? `[${prefix}] ${question.trim()}` : question.trim();
+}
+
+/**
+ * Keep enrichment context fast and within budget: use the full document for normal rulebooks
+ * (<=24k chars, which covers most games), and switch to a compact heading outline + ±2 neighbor
+ * window for huge almanacs so Workers AI input tokens stay modest.
+ */
+export function buildEnrichDocumentContext(
+  documentText: string,
+  chunks: readonly Pick<ChunkInput, "text" | "headingPath">[],
+  chunkIndex: number,
+): { systemDoc: string; userExtra: string; isFullDoc: boolean } {
+  if (documentText && documentText.length <= FULL_DOC_CONTEXT_LIMIT_CHARS) {
+    return { systemDoc: documentText, userExtra: "", isFullDoc: true };
+  }
+  const headings = [...new Set(chunks.map((c) => c.headingPath?.trim()).filter(Boolean))];
+  const outline = headings.length > 0 ? headings.join("\n") : "(no section headings)";
+  const start = Math.max(0, chunkIndex - 2);
+  const end = Math.min(chunks.length, chunkIndex + 3);
+  const neighbors: string[] = [];
+  for (let i = start; i < end; i++) {
+    if (i === chunkIndex) continue;
+    const label = chunks[i]?.headingPath?.trim();
+    const snippet = (chunks[i]?.text ?? "").slice(0, 600);
+    neighbors.push(
+      `<neighbor index="${i}"${label ? ` heading="${label}"` : ""}>\n${snippet}\n</neighbor>`,
+    );
+  }
+  return {
+    systemDoc: `Document outline (sections):\n${outline}`,
+    userExtra: neighbors.length > 0 ? `\n\n<neighbors>\n${neighbors.join("\n")}\n</neighbors>` : "",
+    isFullDoc: false,
+  };
+}
+
+export interface EnrichResult {
+  blurb: string;
+  questions: string[];
+}
+
+/**
+ * Parse a combined `{ "blurb": "...", "questions": ["..."] }` enrichment response, tolerant of
+ * surrounding prose or ```json fences. Returns null on invalid JSON or missing/empty questions.
+ */
+export function parseEnrichResult(raw: string): EnrichResult | null {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw.slice(start, end + 1));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as { blurb?: unknown; questions?: unknown };
+    const blurb = typeof obj.blurb === "string" ? obj.blurb.trim() : "";
+    if (!Array.isArray(obj.questions)) return null;
+    const questions = obj.questions
+      .filter((q): q is string => typeof q === "string" && q.trim().length > 0)
+      .map((q) => q.trim())
+      .slice(0, HYPE_QUESTIONS_PER_CHUNK);
+    if (!blurb || questions.length === 0) return null;
+    return { blurb, questions };
+  } catch {
+    return null;
+  }
+}
+
+async function enrichOneChunk(
+  system: string,
+  user: string,
+  provider: "moonshot" | "workers-ai",
+  label: string,
+  moonshotKey?: string,
+  cfAuth?: { accountId: string; aiToken: string },
+): Promise<EnrichResult> {
+  let lastContent = "";
+  for (let attempt = 0; attempt < HYPE_PARSE_ATTEMPTS; attempt++) {
+    lastContent = await callEnrichLlm(system, user, {
+      provider,
+      maxTokens: HYPE_MAX_TOKENS * (attempt + 1),
+      label: `${provider} enrich (${label})`,
+      moonshotKey,
+      cfAuth,
+    });
+    const parsed = parseEnrichResult(lastContent);
+    if (parsed) return parsed;
+    console.warn(
+      `  ⟳ ${label}: malformed enrich JSON, retry ${attempt + 1}/${HYPE_PARSE_ATTEMPTS}`,
+    );
+  }
+  throw new Error(
+    `enrich: could not parse JSON object after ${HYPE_PARSE_ATTEMPTS} attempts for ${label} (last output: ${lastContent.slice(0, 200)})`,
+  );
+}
+
+/**
+ * Combined single-pass enrichment: produces BOTH the contextual blurb and density-scaled,
+ * dispute-aware HyPE questions in ONE LLM call per chunk (~2x faster, half the input tokens).
+ */
+export async function enrichChunks(
+  documentText: string,
+  chunks: readonly Pick<ChunkInput, "text" | "headingPath">[],
+  opts: {
+    documentTitle?: string;
+    provider?: "moonshot" | "workers-ai";
+    concurrency?: number;
+    cfAuth?: { accountId: string; aiToken: string };
+  } = {},
+): Promise<EnrichResult[]> {
+  const provider = opts.provider ?? "workers-ai";
+  const moonshotKey = provider === "moonshot" ? requireEnv("MOONSHOT_API_KEY") : undefined;
+  const docLabel = opts.documentTitle?.trim() ? ` (${opts.documentTitle.trim()})` : "";
+  const concurrency = opts.concurrency ?? KIMI_CONCURRENCY;
+  const header =
+    `You enrich excerpts from a tabletop game rulebook${docLabel} to improve RAG retrieval. ` +
+    `Given the document context and one excerpt, reply with ONLY one JSON object: ` +
+    `{"blurb":"...","questions":["...", "..."]}. ` +
+    `1) "blurb": 1-2 sentences situating which rule/section this excerpt belongs to (do not restate it). ` +
+    `2) "questions": distinct, natural-language questions players would actually ask that this excerpt answers. ` +
+    `Scale the count to chunk density: emit 3-5 questions for short or simple chunks, and up to ${HYPE_QUESTIONS_PER_CHUNK} for dense rules chunks — never pad with near-duplicates. ` +
+    `Include practical table-dispute phrasing ("can I...?", "what if...?", "does X override Y?") and everyday colloquial synonyms players use instead of rulebook jargon. ` +
+    `If the chunk states any of ${META_QUESTION_CLASS}, one question MUST ask that directly. ` +
+    `Reply with ONLY the JSON object, nothing else.`;
+
+  return mapWithConcurrency(chunks, concurrency, (chunk, i) => {
+    const ctx = buildEnrichDocumentContext(documentText, chunks, i);
+    const system = `${header}\n\n<document_context>\n${ctx.systemDoc}\n</document_context>`;
+    const headingLine = chunk.headingPath?.trim() ? `Heading: ${chunk.headingPath.trim()}\n\n` : "";
+    const user = `${headingLine}<chunk>\n${chunk.text}\n</chunk>${ctx.userExtra}`;
+    return enrichOneChunk(
+      system,
+      user,
+      provider,
+      `chunk ${i + 1}/${chunks.length}`,
+      moonshotKey,
+      opts.cfAuth,
+    );
+  });
+}
+
 export async function hypeQuestions(
   documentText: string,
   chunks: ChunkInput[],
+  provider: "moonshot" | "workers-ai" = "moonshot",
+  cfAuth?: { accountId: string; aiToken: string },
 ): Promise<string[][]> {
-  const apiKey = requireEnv("MOONSHOT_API_KEY");
-  const system = `You write the questions a rulebook excerpt answers, to power question-space retrieval for a rules assistant. A player's real-world phrasing is often far from the rulebook's prose, so write in the player's own words, not the chunk's vocabulary. Given the document below and one chunk from it, reply with ONLY a JSON array of up to ${HYPE_QUESTIONS_PER_CHUNK} distinct, natural-language questions this chunk answers. If the chunk states any of ${META_QUESTION_CLASS}, one question MUST ask that directly. Reply with ONLY the JSON array (e.g. ["...", "..."]), nothing else.\n\n<document>\n${documentText}\n</document>`;
+  const moonshotKey = provider === "moonshot" ? requireEnv("MOONSHOT_API_KEY") : undefined;
+  const system = `You write the questions a rulebook excerpt answers, to power question-space retrieval for a rules assistant. A player's real-world phrasing is often far from the rulebook's prose, so write in the player's own words, not the chunk's vocabulary. Given the document below and one chunk from it, reply with ONLY a JSON array of distinct, natural-language questions this chunk answers. Scale the count to chunk density: emit 3-5 questions for short/simple chunks and up to ${HYPE_QUESTIONS_PER_CHUNK} for dense rules chunks — never pad with near-duplicates. Include practical table-dispute phrasing ("can I...?", "what if...?", "does X override Y?") and everyday colloquial synonyms. If the chunk states any of ${META_QUESTION_CLASS}, one question MUST ask that directly. Reply with ONLY the JSON array (e.g. ["...", "..."]), nothing else.\n\n<document>\n${documentText}\n</document>`;
   return mapWithConcurrency(chunks, KIMI_CONCURRENCY, (chunk, i) =>
-    hypeQuestionsForChunk(system, chunk, apiKey, `chunk ${i + 1}/${chunks.length}`),
+    hypeQuestionsForChunk(
+      system,
+      chunk,
+      provider,
+      `chunk ${i + 1}/${chunks.length}`,
+      moonshotKey,
+      cfAuth,
+    ),
   );
 }
 
@@ -377,6 +575,8 @@ async function main(): Promise<void> {
       kind: { type: "string", default: "base" },
       contextual: { type: "boolean", default: false },
       hype: { type: "boolean", default: false },
+      "embed-model": { type: "string", default: EMBEDDING_MODEL },
+      "llm-provider": { type: "string" },
     },
   });
 
@@ -384,6 +584,14 @@ async function main(): Promise<void> {
   const documentTitle = values.document ?? fail("--document is required");
   const r2Key = values["r2-key"] ?? fail("--r2-key is required");
   const mdPath = values["md-path"] ?? fail("--md-path is required (the healed .md to ingest)");
+  const embedModel = (values["embed-model"] ?? EMBEDDING_MODEL) as EmbeddingModel;
+  if (!(ALL_EMBEDDING_MODELS as readonly string[]).includes(embedModel)) {
+    fail(`invalid --embed-model "${embedModel}"`);
+  }
+  const llmProvider: "moonshot" | "workers-ai" =
+    values["llm-provider"] === "moonshot" || values["llm-provider"] === "workers-ai"
+      ? values["llm-provider"]
+      : "workers-ai";
   // An empty/whitespace --edition means "no edition" (it collides with NULL via the games
   // identity index), so normalize to null; otherwise store the trimmed value.
   const edition = values.edition?.trim() || null;
@@ -431,17 +639,26 @@ async function main(): Promise<void> {
     if (chunks.length === 0) throw new Error("chunking produced no chunks");
 
     let blurbs: string[] = [];
-    if (contextual) {
-      console.log(`-> generating ${chunks.length} contextual blurbs (Kimi k2.7)`);
-      blurbs = await contextualBlurbs(markdown, chunks);
-    }
-
     let hypeQs: string[][] = [];
-    if (hype) {
+    if (contextual && hype) {
       console.log(
-        `-> generating HyPE questions (Kimi k2.7, up to ${HYPE_QUESTIONS_PER_CHUNK}/chunk) for ${chunks.length} chunks`,
+        `-> enriching ${chunks.length} chunks (single-pass blurb + HyPE, ${llmProvider})`,
       );
-      hypeQs = await hypeQuestions(markdown, chunks);
+      const enriched = await enrichChunks(markdown, chunks, {
+        documentTitle: `${game} — ${documentTitle}`,
+        provider: llmProvider,
+        cfAuth: { accountId, aiToken },
+      });
+      blurbs = enriched.map((e) => e.blurb);
+      hypeQs = enriched.map((e) => e.questions);
+    } else if (contextual) {
+      console.log(`-> generating ${chunks.length} contextual blurbs (${llmProvider})`);
+      blurbs = await contextualBlurbs(markdown, chunks, llmProvider, { accountId, aiToken });
+    } else if (hype) {
+      console.log(
+        `-> generating HyPE questions (${llmProvider}, up to ${HYPE_QUESTIONS_PER_CHUNK}/chunk) for ${chunks.length} chunks`,
+      );
+      hypeQs = await hypeQuestions(markdown, chunks, llmProvider, { accountId, aiToken });
     }
 
     // The blurb (when present) joins the heading-prefixed embed text — embedding only, never the
@@ -449,15 +666,19 @@ async function main(): Promise<void> {
     const embedTexts = chunks.map((chunk, i) =>
       contextual && blurbs[i] ? `${blurbs[i]}\n${chunk.embedText}` : chunk.embedText,
     );
-    console.log(`→ embedding ${embedTexts.length} chunks (bge-m3)`);
-    const vectors = await embedAll(embedTexts, countTokens, accountId, aiToken);
+    console.log(`→ embedding ${embedTexts.length} chunks (${embedModel})`);
+    const vectors = await embedAll(embedTexts, countTokens, accountId, aiToken, embedModel);
 
-    // Question vectors embed separately (they are not chunk text) but share the same batching.
-    const questionTexts = hypeQs.flat();
+    // Question vectors embed separately with `[Document — Heading]` context so expansion vs base
+    // questions don't collide in Vectorize (stored chunks.hype_questions stays bare).
+    const docLabel = `${game} — ${documentTitle}`;
+    const questionTexts = hypeQs.flatMap((qs, c) =>
+      qs.map((q) => formatQuestionEmbedText(docLabel, chunks[c]?.headingPath ?? null, q)),
+    );
     let questionVectors: number[][] = [];
     if (questionTexts.length > 0) {
-      console.log(`→ embedding ${questionTexts.length} HyPE questions (bge-m3)`);
-      questionVectors = await embedAll(questionTexts, countTokens, accountId, aiToken);
+      console.log(`→ embedding ${questionTexts.length} HyPE questions (${embedModel})`);
+      questionVectors = await embedAll(questionTexts, countTokens, accountId, aiToken, embedModel);
     }
 
     const chunkIds = chunks.map(() => randomUUID());

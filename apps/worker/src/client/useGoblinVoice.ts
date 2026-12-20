@@ -29,7 +29,9 @@ function base64ToBlob(base64: string, type: string): Blob {
  */
 export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult>): GoblinVoice {
   const speakRef = useRef(speak);
-  speakRef.current = speak; // keep the latest stub without re-creating `toggle`
+  useEffect(() => {
+    speakRef.current = speak; // keep the latest stub without re-creating `toggle`
+  }, [speak]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
   const genRef = useRef(0); // bumped on every stop()/toggle; stale in-flight requests no-op

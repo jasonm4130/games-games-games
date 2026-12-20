@@ -123,7 +123,11 @@ describe("POST /api/eval/retrieve (secret-gated)", () => {
       env,
       "right",
     );
-    expect(retrieveDetailedMock).toHaveBeenCalledWith(env, "q", { gameId: "g1", mode: "dense" });
+    expect(retrieveDetailedMock).toHaveBeenCalledWith(
+      env,
+      "q",
+      expect.objectContaining({ gameId: "g1", mode: "dense", reranker: "clef-2-rank" }),
+    );
   });
 
   it("400s on a missing gameId even with the right secret", async () => {
@@ -135,18 +139,20 @@ describe("POST /api/eval/retrieve (secret-gated)", () => {
 
 describe("POST /api/eval/answer (secret-gated)", () => {
   beforeEach(() => {
-    retrieveMock.mockReset();
-    generateTextMock.mockReset();
-    retrieveMock.mockResolvedValue([
-      {
-        chunk: { id: "c1", text: "Each player starts with $1500." },
-        gameName: "Monopoly",
-        documentTitle: "Base Game",
-        documentKind: "base",
-        score: 0.8,
-      },
-    ]);
-    generateTextMock.mockResolvedValue({ text: "Each player starts with $1500 [1]." });
+    retrieveDetailedMock.mockReset();
+    retrieveDetailedMock.mockResolvedValue({
+      passages: [
+        {
+          chunk: { id: "c1", text: "Each player starts with $1500." },
+          gameName: "Monopoly",
+          documentTitle: "Base Game",
+          documentKind: "base",
+          score: 0.8,
+        },
+      ],
+      candidateIds: ["c1"],
+      timings: { embedMs: 1, searchMs: 2, rerankMs: 3, totalMs: 6 },
+    });
   });
 
   it("404s when EVAL_SECRET is unset (endpoint invisible)", async () => {
@@ -158,7 +164,7 @@ describe("POST /api/eval/answer (secret-gated)", () => {
       "anything",
     );
     expect(res.status).toBe(404);
-    expect(retrieveMock).not.toHaveBeenCalled();
+    expect(retrieveDetailedMock).not.toHaveBeenCalled();
   });
 
   it("400s on a missing query even with the right secret", async () => {
@@ -168,7 +174,8 @@ describe("POST /api/eval/answer (secret-gated)", () => {
   });
 
   it("400s on a model outside the eval allowlist (no model can be driven through)", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const aiRun = vi.fn();
+    const env = fakeEnv({ EVAL_SECRET: "right", AI: { run: aiRun } } as unknown as Partial<Env>);
     const res = await evalRequest(
       "/api/eval/answer",
       { gameId: "g1", query: "q", model: "@cf/expensive/model" },
@@ -176,27 +183,38 @@ describe("POST /api/eval/answer (secret-gated)", () => {
       "right",
     );
     expect(res.status).toBe(400);
-    expect(generateTextMock).not.toHaveBeenCalled();
+    expect(aiRun).not.toHaveBeenCalled();
   });
 
   it("returns an empty answer when nothing grounds (no model call)", async () => {
-    retrieveMock.mockResolvedValue([]);
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    retrieveDetailedMock.mockResolvedValue({
+      passages: [],
+      candidateIds: [],
+      timings: { embedMs: 1, searchMs: 2, rerankMs: 0, totalMs: 3 },
+    });
+    const aiRun = vi.fn();
+    const env = fakeEnv({ EVAL_SECRET: "right", AI: { run: aiRun } } as unknown as Partial<Env>);
     const res = await evalRequest("/api/eval/answer", { gameId: "g1", query: "q" }, env, "right");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ model: GENERATION_MODEL, answer: "", passages: [] });
-    expect(generateTextMock).not.toHaveBeenCalled();
+    expect(await res.json()).toMatchObject({
+      model: GENERATION_MODEL,
+      answer: "",
+      passages: [],
+      latencyMs: 0,
+    });
+    expect(aiRun).not.toHaveBeenCalled();
   });
 
   it("answers with the default model and returns the grounding passages", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const aiRun = vi.fn(async () => ({ response: "Each player starts with $1500 [1]." }));
+    const env = fakeEnv({ EVAL_SECRET: "right", AI: { run: aiRun } } as unknown as Partial<Env>);
     const res = await evalRequest("/api/eval/answer", { gameId: "g1", query: "q" }, env, "right");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
+    expect(await res.json()).toMatchObject({
       model: GENERATION_MODEL,
       answer: "Each player starts with $1500 [1].",
       passages: ["Each player starts with $1500."],
     });
-    expect(generateTextMock).toHaveBeenCalledOnce();
+    expect(aiRun).toHaveBeenCalledOnce();
   });
 });

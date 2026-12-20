@@ -54,7 +54,6 @@ export function reciprocalRankFusion(lists: string[][], k: number): string[] {
   }
   return [...scores.keys()].sort((a, b) => {
     const diff = (scores.get(b) ?? 0) - (scores.get(a) ?? 0);
-    // biome-ignore lint/style/noNonNullAssertion: every id sorted here was inserted into firstSeen.
     return diff !== 0 ? diff : firstSeen.get(a)! - firstSeen.get(b)!;
   });
 }

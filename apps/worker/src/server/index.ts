@@ -1,10 +1,20 @@
-import { generateText } from "ai";
 import { Hono } from "hono";
 import { agentsMiddleware } from "hono-agents";
-import { createWorkersAI } from "workers-ai-provider";
 import { MAX_OUTPUT_TOKENS } from "./agent";
+import { retrieveWithFollowup } from "./agent-core";
 import { formatGrounding } from "./rag/context";
-import { GEN_EVAL_MODELS, GENERATION_MODEL } from "./rag/models";
+import {
+  ALL_EMBEDDING_MODELS,
+  DEFAULT_RERANKER,
+  type EmbeddingModel,
+  extractAiText,
+  findEvalModelSpec,
+  GEN_EVAL_MODELS,
+  GENERATION_MODEL,
+  type ReasoningEffort,
+  type RerankerMode,
+  VALID_RERANKER_MODES,
+} from "./rag/models";
 import { buildRulesSystemPrompt } from "./rag/prompt";
 import { retrieve, retrieveDetailed } from "./rag/retrieve";
 
@@ -13,9 +23,6 @@ export { RulesAgent } from "./agent";
 
 const app = new Hono<{ Bindings: Env }>();
 
-// Per-IP guardrail on agent traffic (connections + messages all hit /agents/*). Keyed by the
-// client IP so one abuser can't exhaust the global budget; runs before the agent is routed.
-// Per-colo, so it caps bursts, not a daily total (that's the D1 breaker in the agent).
 app.use("/agents/*", async (c, next) => {
   const ip = c.req.header("cf-connecting-ip") ?? "unknown";
   const { success } = await c.env.IP_LIMITER.limit({ key: ip });
@@ -27,90 +34,168 @@ app.use("/agents/*", async (c, next) => {
 
 app.get("/api/health", (c) => c.json({ ok: true }));
 
-// Goblin TTS is NOT an HTTP route: it is the RulesAgent `speak` @callable, reachable only over the
-// authenticated agent WebSocket (so the ElevenLabs key can't be driven by arbitrary callers, and
-// only a ruling the session actually produced can be voiced). See src/server/agent.ts + ADR 0006.
-
-// ── Eval harness (GAP 2, ADR 0007) — operator-only, secret-gated ─────────────────────────────
-// These routes reuse the REAL retrieve() so the eval measures the production pipeline (DRY +
-// accurate) instead of a script reimplementation that would drift. Both are gated by an
-// x-eval-secret header matched against env.EVAL_SECRET: when EVAL_SECRET is unset OR the header
-// mismatches they return 404 (not 403) so the surface is invisible unless explicitly enabled.
-// They are NOT rate-limited or budget-counted — the secret is the gate (an operator tool).
-// /api/eval/answer spends real generation credits (it calls the model); /api/eval/retrieve still
-// hits Workers AI for the embedding + reranker. Run them deliberately, on a small gold set.
-
 function evalAuthorized(c: { req: { header: (n: string) => string | undefined }; env: Env }) {
   const secret = c.env.EVAL_SECRET;
   return Boolean(secret) && c.req.header("x-eval-secret") === secret;
 }
 
-// Run the real retrieval pipeline for one {gameId, query, mode}. Returns the post-rerank-gate
-// `final` ids+scores (for Hit-Rate@5 / Precision@5) AND the pre-rerank fused `candidates` window
-// (for Recall@20 over what actually reached the reranker). mode 'dense' skips the lexical leg.
+function parseReranker(raw: string | undefined): RerankerMode | null {
+  if (!raw) return DEFAULT_RERANKER;
+  return (VALID_RERANKER_MODES as readonly string[]).includes(raw) ? (raw as RerankerMode) : null;
+}
+
+function parseEmbedModel(raw: string | undefined): EmbeddingModel | null {
+  if (!raw) return undefined as unknown as EmbeddingModel;
+  return (ALL_EMBEDDING_MODELS as readonly string[]).includes(raw) ? (raw as EmbeddingModel) : null;
+}
+
 app.post("/api/eval/retrieve", async (c) => {
   if (!evalAuthorized(c)) return c.notFound();
   const body = await c.req
-    .json<{ gameId?: string; query?: string; mode?: "dense" | "hybrid" }>()
+    .json<{
+      gameId?: string;
+      query?: string;
+      priorQuery?: string;
+      mode?: "dense" | "hybrid";
+      reranker?: string;
+      embedModel?: string;
+    }>()
     .catch(() => null);
   const gameId = body?.gameId?.trim();
   const query = body?.query?.trim();
   if (!gameId || !query) return c.text("Missing gameId or query", 400);
   const mode = body?.mode === "dense" ? "dense" : "hybrid";
-  // One call → both the post-rerank `final` and the pre-rerank `candidates` window from a single
-  // embed + Vectorize query (retrieveDetailed), instead of running retrieve() and retrieveCandidates()
-  // side by side (which would embed + query twice for the same input).
-  const { passages, candidateIds } = await retrieveDetailed(c.env, query, { gameId, mode });
+  const reranker = parseReranker(body?.reranker);
+  if (!reranker) return c.text(`Unknown reranker: ${body?.reranker}`, 400);
+  const embedModel = body?.embedModel?.trim() ? parseEmbedModel(body.embedModel.trim()) : undefined;
+  if (embedModel === null) return c.text(`Unknown embedModel: ${body?.embedModel}`, 400);
+
+  const priorQuery = body?.priorQuery?.trim();
+  if (priorQuery) {
+    const t0 = performance.now();
+    const { passages } = await retrieveWithFollowup(
+      (q) => retrieve(c.env, q, { gameId, mode, reranker, embedModel }),
+      query,
+      priorQuery,
+    );
+    const totalMs = Math.round(performance.now() - t0);
+    return c.json({
+      final: passages.map((p) => p.chunk.id),
+      scores: passages.map((p) => p.score),
+      candidates: passages.map((p) => p.chunk.id),
+      timings: { embedMs: 0, searchMs: 0, rerankMs: 0, totalMs },
+    });
+  }
+
+  const { passages, candidateIds, timings, clefDecision } = await retrieveDetailed(c.env, query, {
+    gameId,
+    mode,
+    reranker,
+    embedModel,
+  });
   return c.json({
     final: passages.map((p) => p.chunk.id),
     scores: passages.map((p) => p.score),
     candidates: candidateIds,
+    timings,
+    clefDecision,
   });
 });
 
-// Retrieve + answer one gold question with a chosen generation model (default GENERATION_MODEL).
-// Used by the eval's --gen compare to run a question through llama AND gemma. Returns the answer
-// text + the grounding passages (text only) so the script can score citation validity + overlap.
 app.post("/api/eval/answer", async (c) => {
   if (!evalAuthorized(c)) return c.notFound();
   const body = await c.req
-    .json<{ gameId?: string; query?: string; model?: string }>()
+    .json<{
+      gameId?: string;
+      query?: string;
+      priorQuery?: string;
+      model?: string;
+      reranker?: string;
+      embedModel?: string;
+      reasoningEffort?: ReasoningEffort;
+    }>()
     .catch(() => null);
   const gameId = body?.gameId?.trim();
   const query = body?.query?.trim();
   if (!gameId || !query) return c.text("Missing gameId or query", 400);
   const model = body?.model?.trim() || GENERATION_MODEL;
-  // Lock to the eval allowlist (GENERATION_MODEL is its first entry): an operator with the secret
-  // can't drive arbitrary, costlier Workers AI models through this endpoint.
   if (!(GEN_EVAL_MODELS as readonly string[]).includes(model)) {
-    return c.text("Unknown model", 400);
+    return c.text(`Unknown model: ${model}`, 400);
+  }
+  const reranker = parseReranker(body?.reranker);
+  if (!reranker) return c.text(`Unknown reranker: ${body?.reranker}`, 400);
+  const embedModel = body?.embedModel?.trim() ? parseEmbedModel(body.embedModel.trim()) : undefined;
+  if (embedModel === null) return c.text(`Unknown embedModel: ${body?.embedModel}`, 400);
+
+  const priorQuery = body?.priorQuery?.trim();
+  let passages: Awaited<ReturnType<typeof retrieveDetailed>>["passages"];
+  let retrievalTimings: Awaited<ReturnType<typeof retrieveDetailed>>["timings"];
+  if (priorQuery) {
+    const t0 = performance.now();
+    const res = await retrieveWithFollowup(
+      (q) => retrieve(c.env, q, { gameId, reranker, embedModel }),
+      query,
+      priorQuery,
+    );
+    passages = res.passages;
+    retrievalTimings = {
+      embedMs: 0,
+      searchMs: 0,
+      rerankMs: 0,
+      totalMs: Math.round(performance.now() - t0),
+    };
+  } else {
+    const res = await retrieveDetailed(c.env, query, { gameId, reranker, embedModel });
+    passages = res.passages;
+    retrievalTimings = res.timings;
   }
 
-  const passages = await retrieve(c.env, query, { gameId });
   if (passages.length === 0) {
-    return c.json({ model, answer: "", passages: [] as string[] });
+    return c.json({
+      model,
+      answer: "",
+      passages: [] as string[],
+      latencyMs: 0,
+      retrievalTimings,
+    });
   }
+
   const grounding = formatGrounding(passages);
   const gameName = passages[0]?.gameName ?? "this game";
-  const workersai = createWorkersAI({ binding: c.env.AI });
-  // Use the SAME system prompt the live agent uses so the eval measures the real goblin (and the
-  // injection-eval exercises the real hardening), not a drifted one-shot copy.
-  const { text } = await generateText({
-    model: workersai(model),
-    system: buildRulesSystemPrompt(gameName, grounding),
-    prompt: query,
-    maxOutputTokens: MAX_OUTPUT_TOKENS,
+  const spec = findEvalModelSpec(model);
+  const reasoningEffort = body?.reasoningEffort ?? spec?.reasoningEffort;
+  const maxTokens = spec?.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
+
+  const payload: Record<string, unknown> = {
+    messages: [
+      { role: "system", content: buildRulesSystemPrompt(gameName, grounding) },
+      { role: "user", content: query },
+    ],
+    ...(spec?.useMaxCompletionTokens
+      ? { max_completion_tokens: maxTokens }
+      : { max_tokens: maxTokens }),
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+  };
+
+  // Call Workers AI binding directly so newer OpenAI-compatible models and `reasoning_effort`
+  // work reliably (workers-ai-provider@3.1.14 is deprecated and drops reasoning params / shapes).
+  const tGen = performance.now();
+  const raw = await (c.env.AI.run as (m: string, i: Record<string, unknown>) => Promise<unknown>)(
+    model,
+    payload,
+  );
+  const latencyMs = Math.round(performance.now() - tGen);
+  const text = extractAiText(raw);
+
+  return c.json({
+    model,
+    answer: text,
+    passages: passages.map((p) => p.chunk.text),
+    latencyMs,
+    retrievalTimings,
   });
-  return c.json({ model, answer: text, passages: passages.map((p) => p.chunk.text) });
 });
 
-// Ingestion is NOT a Worker route — it runs as an operator-side Node script (scripts/ingest.ts,
-// ADR 0005). The SPA is served by the assets binding; its run_worker_first only forwards
-// /agents/* and /api/* to this Worker, so everything else never reaches Hono.
-
-// agentsMiddleware handles the WebSocket upgrade + agent HTTP routing for
-// /agents/{agent-name}/{instance} (RulesAgent → kebab "rules-agent"); it calls next() for
-// non-agent paths, so the routes above still resolve. See hono-agents.
 app.use("*", agentsMiddleware());
 
 app.notFound((c) => c.text("Not found", 404));

@@ -47,7 +47,7 @@ vi.mock("../db", () => {
   return { db: () => builder };
 });
 
-import { retrieve } from "./retrieve";
+import { retrieve, retrieveDetailed } from "./retrieve";
 
 function row(id: string, overrides: Partial<HydratedRow> = {}): HydratedRow {
   return {
@@ -88,6 +88,16 @@ function build(opts: {
         ? opts.rerank(contexts)
         : contexts.map((_, i) => ({ id: i, score: 1 - i * 0.01 }));
       return { response };
+    }
+    if (model === "@cf/cloudflare/clef-2") {
+      const { state } = input as { state: { passages: unknown[] } };
+      const answers: Record<string, unknown> = {
+        answerable: { choice: "answerable", probabilities: { answerable: 0.9 } },
+      };
+      state.passages.forEach((_, i) => {
+        answers[`p${i}`] = { score: 3 - i * 0.1 };
+      });
+      return { answers };
     }
     return { data: [[0.1, 0.2, 0.3]] };
   });
@@ -222,14 +232,17 @@ describe("retrieve", () => {
     expect(await retrieve(env, "q", { gameId: "g1" })).toEqual([]);
   });
 
-  it("scores a lone survivor through the reranker (no single-survivor skip)", async () => {
+  it("scores a lone survivor through the default reranker (clef-2-rank, no single-survivor skip)", async () => {
     const { env, aiRun } = build({ matches: [{ id: "c1", score: 0.9 }], rows: [row("c1")] });
     const out = await retrieve(env, "q", { gameId: "g1" });
     expect(out.map((r) => r.chunk.id)).toEqual(["c1"]);
-    expect(aiRun).toHaveBeenCalledWith(RERANK_MODEL, expect.objectContaining({ query: "q" }));
+    expect(aiRun).toHaveBeenCalledWith(
+      "@cf/cloudflare/clef-2",
+      expect.objectContaining({ model: "clef-2" }),
+    );
   });
 
-  it("drops a reranked passage that scores below the rerank gate", async () => {
+  it("drops a bge-reranked passage that scores below the rerank gate", async () => {
     const { env } = build({
       matches: [
         { id: "c1", score: 0.9 },
@@ -241,20 +254,20 @@ describe("retrieve", () => {
         { id: 1, score: RERANK_MIN_SCORE - 0.1 },
       ],
     });
-    const out = await retrieve(env, "q", { gameId: "g1" });
+    const out = await retrieve(env, "q", { gameId: "g1", reranker: "bge" });
     expect(out.map((r) => r.chunk.id)).toEqual(["c1"]);
   });
 
-  it("returns [] when every reranked passage is below the gate", async () => {
+  it("returns [] when every bge-reranked passage is below the gate", async () => {
     const { env } = build({
       matches: [{ id: "c1", score: 0.9 }],
       rows: [row("c1")],
       rerank: () => [{ id: 0, score: RERANK_MIN_SCORE - 0.01 }],
     });
-    expect(await retrieve(env, "q", { gameId: "g1" })).toEqual([]);
+    expect(await retrieve(env, "q", { gameId: "g1", reranker: "bge" })).toEqual([]);
   });
 
-  it("lets a weak-cosine synonym match reach the reranker, which rescues it", async () => {
+  it("lets a weak-cosine synonym match reach the bge reranker, which rescues it", async () => {
     // 0.40 is below the old 0.55 floor but above the new noise bound — proving the reranker,
     // not the cosine floor, is now the judge.
     const { env } = build({
@@ -262,7 +275,7 @@ describe("retrieve", () => {
       rows: [row("c1")],
       rerank: () => [{ id: 0, score: RERANK_MIN_SCORE + 0.2 }],
     });
-    const out = await retrieve(env, "q", { gameId: "g1" });
+    const out = await retrieve(env, "q", { gameId: "g1", reranker: "bge" });
     expect(out.map((r) => r.chunk.id)).toEqual(["c1"]);
   });
 
@@ -337,9 +350,11 @@ describe("retrieve", () => {
       ],
       rows: [row("c1", { hypeQuestions: qs }), row("c2")],
     });
-    const out = await retrieve(env, "q", { gameId: "g1" });
+    const out = await retrieve(env, "q", { gameId: "g1", reranker: "bge" });
     const rerankCall = aiRun.mock.calls.find(([model]) => model === RERANK_MODEL);
-    const contexts = (rerankCall?.[1] as { contexts: { text: string }[] }).contexts;
+    expect(rerankCall).toBeDefined();
+    const contexts =
+      (rerankCall?.[1] as { contexts: { text: string }[] } | undefined)?.contexts ?? [];
     expect(contexts[0].text).toContain("Do I need the whole color set before building houses?");
     expect(contexts[0].text).toContain("text for c1");
     expect(contexts[1].text).toBe("text for c2"); // no questions -> prose only
@@ -351,9 +366,139 @@ describe("retrieve", () => {
       matches: [{ id: "c1", score: 0.9 }],
       rows: [row("c1", { hypeQuestions: "not valid json" })],
     });
-    await retrieve(env, "q", { gameId: "g1" });
+    await retrieve(env, "q", { gameId: "g1", reranker: "bge" });
     const rerankCall = aiRun.mock.calls.find(([model]) => model === RERANK_MODEL);
-    const contexts = (rerankCall?.[1] as { contexts: { text: string }[] }).contexts;
+    expect(rerankCall).toBeDefined();
+    const contexts =
+      (rerankCall?.[1] as { contexts: { text: string }[] } | undefined)?.contexts ?? [];
     expect(contexts[0].text).toBe("text for c1");
+  });
+
+  it("supports reranker='none' (skips reranker call and slices fused top-K)", async () => {
+    const { env, aiRun } = build({
+      matches: [
+        { id: "c1", score: 0.9 },
+        { id: "c2", score: 0.8 },
+      ],
+      rows: [row("c1"), row("c2")],
+    });
+    const res = await retrieveDetailed(env, "q", { gameId: "g1", reranker: "none" });
+    expect(res.passages.map((p) => p.chunk.id)).toEqual(["c1", "c2"]);
+    expect(aiRun).not.toHaveBeenCalledWith(RERANK_MODEL, expect.anything());
+    expect(res.timings.totalMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("supports reranker='clef-flash' joint rerank + scope gate", async () => {
+    hoisted.rows = [row("c1"), row("c2")];
+    hoisted.ftsIds = [];
+    hoisted.ftsThrows = false;
+    const aiRun = vi.fn<(model: string) => Promise<unknown>>(async (model: string) => {
+      if (model === "@cf/cloudflare/clef-flash") {
+        return {
+          answers: {
+            p0: { score: 0.5 },
+            p1: { score: 2.9 },
+            answerable: { choice: "answerable", probabilities: { answerable: 0.95 } },
+          },
+        };
+      }
+      return { data: [[0.1, 0.2]] };
+    });
+    const env = {
+      AI: { run: aiRun },
+      RULES_IDX: {
+        query: vi.fn(async () => ({
+          matches: [
+            { id: "c1", score: 0.9 },
+            { id: "c2", score: 0.8 },
+          ],
+        })),
+      },
+    } as unknown as Env;
+    const res = await retrieveDetailed(env, "q", { gameId: "g1", reranker: "clef-flash" });
+    expect(res.passages.map((p) => p.chunk.id)).toEqual(["c2", "c1"]);
+    expect(res.clefDecision?.answerable.option).toBe("answerable");
+
+    // Unanswerable decision gates to empty passages.
+    aiRun.mockImplementationOnce(async () => ({ data: [[0.1, 0.2]] }));
+    aiRun.mockImplementationOnce(async () => ({
+      answers: {
+        p0: { score: 0.1 },
+        p1: { score: 0.1 },
+        answerable: { choice: "unanswerable", probabilities: { unanswerable: 0.9 } },
+      },
+    }));
+    const gated = await retrieveDetailed(env, "best strategy?", {
+      gameId: "g1",
+      reranker: "clef-flash",
+    });
+    expect(gated.passages).toEqual([]);
+    expect(gated.clefDecision?.answerable.option).toBe("unanswerable");
+  });
+
+  it("supports reranker='clef-2-rank' (ranks without hard-refusing on the gate)", async () => {
+    hoisted.rows = [row("c1"), row("c2")];
+    hoisted.ftsIds = [];
+    hoisted.ftsThrows = false;
+    const aiRun = vi.fn<(model: string) => Promise<unknown>>(async (model: string) => {
+      if (model === "@cf/cloudflare/clef-2") {
+        return {
+          answers: {
+            p0: { score: 0.4 },
+            p1: { score: 2.8 },
+            answerable: { choice: "unanswerable", probabilities: { unanswerable: 0.7 } },
+          },
+        };
+      }
+      return { data: [[0.1, 0.2]] };
+    });
+    const env = {
+      AI: { run: aiRun },
+      RULES_IDX: {
+        query: vi.fn(async () => ({
+          matches: [
+            { id: "c1", score: 0.9 },
+            { id: "c2", score: 0.8 },
+          ],
+        })),
+      },
+    } as unknown as Env;
+    const res = await retrieveDetailed(env, "edge-case rule?", {
+      gameId: "g1",
+      reranker: "clef-2-rank",
+    });
+    expect(res.passages.map((p) => p.chunk.id)).toEqual(["c2", "c1"]);
+    expect(res.clefDecision?.answerable.option).toBe("unanswerable");
+  });
+
+  it("supports reranker='bge+clef-flash' (bge ranks top-K, Clef gates)", async () => {
+    hoisted.rows = [row("c1")];
+    hoisted.ftsIds = [];
+    hoisted.ftsThrows = false;
+    const aiRun = vi.fn(async (model: string) => {
+      if (model === RERANK_MODEL) return { response: [{ id: 0, score: 0.8 }] };
+      if (model === "@cf/cloudflare/clef-flash") {
+        return {
+          answers: {
+            answerable: { choice: "unanswerable", probabilities: { unanswerable: 0.85 } },
+          },
+        };
+      }
+      return { data: [[0.1, 0.2]] };
+    });
+    const env = {
+      AI: { run: aiRun },
+      RULES_IDX: {
+        query: vi.fn(async () => ({ matches: [{ id: "c1", score: 0.9 }] })),
+      },
+    } as unknown as Env;
+    const res = await retrieveDetailed(env, "who invented Catan?", {
+      gameId: "g1",
+      reranker: "bge+clef-flash",
+    });
+    expect(res.passages).toEqual([]);
+    expect(res.clefDecision?.answerable.option).toBe("unanswerable");
+    expect(aiRun).toHaveBeenCalledWith(RERANK_MODEL, expect.anything());
+    expect(aiRun).toHaveBeenCalledWith("@cf/cloudflare/clef-flash", expect.anything());
   });
 });

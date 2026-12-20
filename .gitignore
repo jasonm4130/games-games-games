@@ -5,6 +5,7 @@ node_modules/
 dist/
 .wrangler/
 .mf/
+.turbo/
 
 # local secrets / env
 .dev.vars

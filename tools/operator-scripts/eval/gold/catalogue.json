@@ -289,5 +289,75 @@
       "throwing doubles on any of your next",
       "a fine of $50 before you roll"
     ]
+  },
+  {
+    "game": "Flip 7",
+    "query": "How many copies of each number card are in the Flip 7 deck, and what is the 0 card worth?",
+    "expectedTextIncludes": ["twelve 12", "worth no points"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "What happens when a player receives a Freeze card in Flip 7?",
+    "expectedTextIncludes": ["banks all the points they have collected"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "How does the Flip Three action card work?",
+    "expectedTextIncludes": ["accept the next three cards"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "What happens if you draw a duplicate number while holding Second Chance?",
+    "expectedTextIncludes": ["discard second chance and the duplicate number card"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "Can one player keep two Second Chance cards at the same time?",
+    "expectedTextIncludes": ["only have one second chance card"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "Do modifier cards count toward getting a Flip 7 bonus?",
+    "expectedTextIncludes": ["do not count toward achieving a flip 7"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "What order do you apply the x2 multiplier and plus modifier cards when scoring?",
+    "expectedTextIncludes": ["multiply the sum of your number cards x2"]
+  },
+  {
+    "game": "Flip 7",
+    "query": "What happens if the deck runs out and needs to be reshuffled mid-round?",
+    "expectedTextIncludes": ["reshuffle mid-round"]
+  },
+  {
+    "game": "The Mind",
+    "query": "How many levels, lives, and throwing stars do you start with in a 4-player game of The Mind?",
+    "expectedTextIncludes": ["4 players: levels 1-8"]
+  },
+  {
+    "game": "The Mind",
+    "query": "What is the maximum number of lives and throwing stars a team can ever hold?",
+    "expectedTextIncludes": ["maximum of 5 lives and 3 throwing stars"]
+  },
+  {
+    "game": "The Mind",
+    "query": "What happens immediately when a player plays a card out of order in The Mind?",
+    "expectedTextIncludes": ["lose one of its lives", "lower than the last one played"]
+  },
+  {
+    "game": "The Mind",
+    "query": "How do players suggest and execute a throwing star?",
+    "expectedTextIncludes": ["raising a hand", "discards the lowest card in their hand"]
+  },
+  {
+    "game": "The Mind",
+    "query": "If you hold multiple cards in your hand, can you choose which one to play first?",
+    "expectedTextIncludes": ["lowest card they are holding"]
+  },
+  {
+    "game": "The Mind",
+    "query": "How does Blind Mode work after beating all the levels?",
+    "expectedTextIncludes": ["blind mode", "played face down"]
   }
 ]

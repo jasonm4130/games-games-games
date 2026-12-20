@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkInput } from "worker/shared/types";
 import {
   buildChunkInsertSql,
+  buildEnrichDocumentContext,
+  enrichChunks,
   expandChunkIdsWithQuestionSuffixes,
+  formatQuestionEmbedText,
   HYPE_QUESTIONS_PER_CHUNK,
   hypeQuestions,
   mapWithConcurrency,
+  parseEnrichResult,
   parseHypeQuestions,
 } from "./ingest";
 
@@ -197,5 +201,82 @@ describe("mapWithConcurrency", () => {
     );
     expect(peak).toBeLessThanOrEqual(6);
     expect(peak).toBeGreaterThan(1);
+  });
+});
+
+describe("single-pass enrichment helpers", () => {
+  it("prefixes question embed text with document title and optional heading", () => {
+    expect(formatQuestionEmbedText("Catan — Seafarers", "Setup > Ships", "How many wood?")).toBe(
+      "[Catan — Seafarers — Setup > Ships] How many wood?",
+    );
+    expect(formatQuestionEmbedText("The Mind", null, "Can we talk?")).toBe(
+      "[The Mind] Can we talk?",
+    );
+  });
+
+  it("uses full doc when small and heading outline + neighbors when huge", () => {
+    const small = buildEnrichDocumentContext("short rulebook", [chunk("a", "Setup")], 0);
+    expect(small.isFullDoc).toBe(true);
+    expect(small.systemDoc).toBe("short rulebook");
+
+    const hugeDoc = "x".repeat(25_000);
+    const list = [
+      chunk("c0", "Intro"),
+      chunk("c1", "Setup"),
+      chunk("c2", "Turns"),
+      chunk("c3", "End"),
+    ];
+    const large = buildEnrichDocumentContext(hugeDoc, list, 1);
+    expect(large.isFullDoc).toBe(false);
+    expect(large.systemDoc).toContain("Intro");
+    expect(large.systemDoc).toContain("End");
+    expect(large.userExtra).toContain("c0");
+    expect(large.userExtra).toContain("c2");
+    expect(large.userExtra).not.toContain("c1");
+  });
+
+  it("parses combined blurb + questions JSON tolerating fences and capping length", () => {
+    const many = Array.from({ length: HYPE_QUESTIONS_PER_CHUNK + 2 }, (_, i) => `Q${i}?`);
+    const raw = `Here you go:\n\`\`\`json\n${JSON.stringify({ blurb: "Covers ship cost.", questions: ["", ...many] })}\n\`\`\``;
+    const parsed = parseEnrichResult(raw);
+    expect(parsed?.blurb).toBe("Covers ship cost.");
+    expect(parsed?.questions).toHaveLength(HYPE_QUESTIONS_PER_CHUNK);
+    expect(parseEnrichResult('{"blurb":"","questions":["q?"]}')).toBeNull();
+    expect(parseEnrichResult('{"blurb":"ok","questions":[]}')).toBeNull();
+  });
+
+  it("calls the LLM once per chunk and retries malformed JSON", async () => {
+    vi.stubEnv("MOONSHOT_API_KEY", "test-key");
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse("not json"))
+        .mockResolvedValueOnce(
+          jsonResponse(
+            JSON.stringify({
+              blurb: "Explains stopping early.",
+              questions: ["Can I stop before I explode?", "When do I stop pulling chips?"],
+            }),
+          ),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+      const out = await enrichChunks("doc text", [chunk("Stop pulling chips any time.", "Turn")], {
+        documentTitle: "Quacks — Base",
+        provider: "moonshot",
+      });
+      expect(out).toEqual([
+        {
+          blurb: "Explains stopping early.",
+          questions: ["Can I stop before I explode?", "When do I stop pulling chips?"],
+        },
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+      expect(body.messages[0].content).toMatch(/3-5 questions/);
+      expect(body.messages[0].content).toMatch(/can I/i);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
