@@ -18,7 +18,7 @@ import { dedupeDoubledTextMiddleware } from "./rag/dedupe-stream";
 import { GENERATION_MODEL } from "./rag/models";
 import { buildRulesSystemPrompt } from "./rag/prompt";
 import { retrieve } from "./rag/retrieve";
-import { synthesizeSpeech, TTS_MAX_CHARS } from "./tts";
+import { signSpeakToken, TTS_MAX_CHARS, TTS_TOKEN_TTL_SECONDS, ttsCacheKey } from "./tts";
 
 // Cost / abuse guardrails (public, no-login). See wrangler.jsonc `ratelimits` + migrations/0003.
 // Exported so the streaming chat route (index.ts) caps the same way without a second literal.
@@ -81,11 +81,22 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
   }
 
   /**
-   * Read one of this Session's rulings aloud (goblin TTS). Invoked via `agent.stub.speak(id)` over
-   * the authenticated agent WebSocket — there is NO public TTS route, so the ElevenLabs key can't be
-   * driven by arbitrary callers. Defence in depth: it can only voice a ruling THIS session actually
-   * produced (looked up by message id, never free-text from the client), is per-session rate-limited,
-   * and is bounded by a global daily credit cap. Returns the MP3 as base64, or an in-character reason.
+   * Look up speakable ruling text for a message in this Session. Used internally by
+   * `GET /api/tts/stream` after HMAC token verification (never callable from clients directly).
+   */
+  async getSpeakableText(messageId: string): Promise<string | null> {
+    const message = this.messages.find((m) => m.id === messageId && m.role === "assistant");
+    if (!message) return null;
+    const text = speakableText(message).slice(0, TTS_MAX_CHARS);
+    return text || null;
+  }
+
+  /**
+   * Authorize reading one of this Session's rulings aloud (goblin TTS). Invoked via
+   * `agent.stub.speak(id)` over the authenticated agent WebSocket: checks the per-session rate
+   * limit, verifies the message belongs to this session, checks the R2 cache (cached replays skip
+   * the global daily credit cap), and returns a short-lived signed URL for progressive streaming
+   * via `GET /api/tts/stream?token=...`.
    */
   @callable()
   async speak(messageId: string): Promise<SpeakResult> {
@@ -94,32 +105,43 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
     if (!(await this.env.TTS_LIMITER.limit({ key: this.name })).success) {
       return { ok: false, reason: TOO_FAST };
     }
+    if (!this.env.ELEVENLABS_API_KEY) {
+      return { ok: false, reason: "The goblin has lost its voice for now." };
+    }
     // Only voice a ruling the goblin actually gave in this Session — resolve text server-side.
-    const message = this.messages.find((m) => m.id === messageId && m.role === "assistant");
-    if (!message) return { ok: false, reason: "That ruling has wandered off the page." };
-    const text = speakableText(message).slice(0, TTS_MAX_CHARS);
-    if (!text) return { ok: false, reason: "There is nothing here to read aloud." };
+    const text = await this.getSpeakableText(messageId);
+    if (!text) return { ok: false, reason: "That ruling has wandered off the page." };
 
-    // Global daily cap on TTS credit spend — the per-colo limiter can't bound a daily total. Mirror
-    // the chat budget's atomic UPSERT; increment before the upstream call so a capped request is free.
-    const [usage] = await db(this.env)
-      .insert(ttsDailyUsage)
-      .values({ day: sql`date('now')`, count: 1 })
-      .onConflictDoUpdate({
-        target: ttsDailyUsage.day,
-        set: { count: sql`${ttsDailyUsage.count} + 1` },
-      })
-      .returning({ count: ttsDailyUsage.count });
-    if (usage && usage.count > TTS_DAILY_BUDGET) {
-      return { ok: false, reason: "The goblin has lost its voice for the day." };
-    }
-
+    // Cached replays spend zero ElevenLabs credits and bypass the daily credit cap.
+    let cached = false;
     try {
-      return { ok: true, audio: await synthesizeSpeech(this.env, text) };
-    } catch (err) {
-      console.error("[tts]", err);
-      return { ok: false, reason: "The goblin's voice cracked — try again." };
+      const cacheKey = await ttsCacheKey(text);
+      cached = Boolean(await this.env.RULEBOOKS?.head(cacheKey));
+    } catch {
+      cached = false;
     }
+
+    if (!cached) {
+      // Global daily cap on TTS credit spend — the per-colo limiter can't bound a daily total.
+      const [usage] = await db(this.env)
+        .insert(ttsDailyUsage)
+        .values({ day: sql`date('now')`, count: 1 })
+        .onConflictDoUpdate({
+          target: ttsDailyUsage.day,
+          set: { count: sql`${ttsDailyUsage.count} + 1` },
+        })
+        .returning({ count: ttsDailyUsage.count });
+      if (usage && usage.count > TTS_DAILY_BUDGET) {
+        return { ok: false, reason: "The goblin has lost its voice for the day." };
+      }
+    }
+
+    const token = await signSpeakToken(this.env.ELEVENLABS_API_KEY, {
+      s: this.name,
+      m: messageId,
+      exp: Math.floor(Date.now() / 1000) + TTS_TOKEN_TTL_SECONDS,
+    });
+    return { ok: true, url: `/api/tts/stream?token=${encodeURIComponent(token)}` };
   }
 
   /**

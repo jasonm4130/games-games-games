@@ -41,18 +41,35 @@ interface ChunkRow {
   heading_path: string | null;
 }
 
+async function withRateLimitRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if ((msg.includes("429") || msg.includes("3021")) && attempt < 6) {
+        console.warn(`  ⏸ ${label}: rate-limited (attempt ${attempt}/6); cooling down 65s…`);
+        await new Promise((r) => setTimeout(r, 65_000));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`unreachable: ${label}`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       game: { type: "string" },
-      concurrency: { type: "string", default: "6" },
+      concurrency: { type: "string", default: "3" },
       "llm-provider": { type: "string", default: "workers-ai" },
       "dry-run": { type: "boolean", default: false },
     },
   });
 
   const gameFilter = values.game?.trim();
-  const concurrency = Math.max(1, Number.parseInt(values.concurrency ?? "6", 10) || 6);
+  const concurrency = Math.max(1, Number.parseInt(values.concurrency ?? "3", 10) || 3);
   const provider: "workers-ai" | "moonshot" =
     values["llm-provider"] === "moonshot" ? "moonshot" : "workers-ai";
   const dryRun = values["dry-run"] === true;
@@ -110,15 +127,17 @@ async function main(): Promise<void> {
       `\n[${idx + 1}/${docs.length}] ${docLabel} (${chunks.length} chunks, ${reconstructedDoc.length} chars) → enriching…`,
     );
 
-    const enriched = await enrichChunks(
-      reconstructedDoc,
-      chunks.map((c) => ({ text: c.text, headingPath: c.heading_path })),
-      {
-        documentTitle: docLabel,
-        provider,
-        concurrency,
-        cfAuth: { accountId, aiToken },
-      },
+    const enriched = await withRateLimitRetry(docLabel, () =>
+      enrichChunks(
+        reconstructedDoc,
+        chunks.map((c) => ({ text: c.text, headingPath: c.heading_path })),
+        {
+          documentTitle: docLabel,
+          provider,
+          concurrency,
+          cfAuth: { accountId, aiToken },
+        },
+      ),
     );
 
     const chunkEmbedTexts = chunks.map((c, i) => {
@@ -137,16 +156,14 @@ async function main(): Promise<void> {
     console.log(
       `  → embedding ${chunkEmbedTexts.length} chunks + ${qCount} contextualized HyPE questions (${EMBEDDING_MODEL})`,
     );
-    const chunkVectors = await embedAll(
-      chunkEmbedTexts,
-      countTokens,
-      accountId,
-      aiToken,
-      EMBEDDING_MODEL,
+    const chunkVectors = await withRateLimitRetry(`${docLabel} embed-chunks`, () =>
+      embedAll(chunkEmbedTexts, countTokens, accountId, aiToken, EMBEDDING_MODEL),
     );
     const questionVectors =
       questionEmbedTexts.length > 0
-        ? await embedAll(questionEmbedTexts, countTokens, accountId, aiToken, EMBEDDING_MODEL)
+        ? await withRateLimitRetry(`${docLabel} embed-qs`, () =>
+            embedAll(questionEmbedTexts, countTokens, accountId, aiToken, EMBEDDING_MODEL),
+          )
         : [];
 
     const workdir = await mkdtemp(join(tmpdir(), "ggg-reenrich-"));

@@ -47,3 +47,15 @@ returns as one base64 payload over the WebSocket instead of a streamed HTTP body
 the client already buffered the whole blob before playback — and Workers WebSocket messages cap
 at 32 MiB (raised from 1 MiB, Oct 2025), ample for a max-length ruling. The char cap was also
 raised 2000 → 3200 (a 600-token ruling can exceed 2000 chars and was silently failing).
+
+## Amendments
+
+- **2026-12-21 — Flash v2.5, progressive streaming, and R2/client caching.**
+  Swapped `eleven_multilingual_v2` → `eleven_flash_v2_5` (~75ms TTFB, 0.5 credits/char) and
+  `mp3_44100_128` → `mp3_44100_64` (2× smaller payload). `RulesAgent.speak` now keeps the same
+  authenticated WebSocket authorization, per-session rate limit, and message-id lookup, checks the
+  R2 cache (`tts-cache/<sha256>.mp3`, bypassing the daily credit cap on HIT), and returns a
+  60-second HMAC-SHA256-signed URL for `GET /api/tts/stream?token=...`. The stream route verifies the
+  token, resolves the ruling text via internal DO RPC (`getSpeakableText`), serves R2 HITs directly,
+  or tees ElevenLabs `/stream` into the response and background R2 cache. `useGoblinVoice` caches
+  signed stream URLs for 50s for instant in-session replays.
