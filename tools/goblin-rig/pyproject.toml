@@ -1,0 +1,17 @@
+[project]
+name = "goblin-rig"
+version = "0.0.0"
+description = "Offline build of the talking Rules Goblin GLB from the image-to-3D source mesh"
+requires-python = ">=3.12"
+dependencies = [
+  "matplotlib>=3.9",
+  "numpy>=2",
+  "opencv-python-headless>=4.10",
+  "pillow>=11",
+  "pygltflib>=1.16",
+  "scipy>=1.14",
+  "triangle>=20250106",
+]
+
+[tool.uv]
+package = false

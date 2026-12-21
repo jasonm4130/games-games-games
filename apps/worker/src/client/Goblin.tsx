@@ -11,6 +11,7 @@ import { lazy, Suspense, useEffect, useId, useRef } from "react";
 
 import { cn } from "./cn";
 import { GoblinCanvas } from "./GoblinCanvas";
+import type { MouthShape } from "./goblinSpeech";
 import { useGoblinAnimation } from "./useGoblinAnimation";
 
 export { GoblinAvatar } from "./GoblinAvatar";
@@ -154,6 +155,7 @@ export function GoblinStage({
   speaking = false,
   thinking = false,
   amplitude,
+  mouth,
   voicePeak = false,
   hasLiveAudio = false,
   lampFx = true,
@@ -162,6 +164,7 @@ export function GoblinStage({
   speaking?: boolean;
   thinking?: boolean;
   amplitude?: MotionValue<number>;
+  mouth?: MotionValue<MouthShape | null>;
   voicePeak?: boolean;
   hasLiveAudio?: boolean;
   lampFx?: boolean;
@@ -465,6 +468,7 @@ export function GoblinStage({
                   pointerX={pointerX}
                   pointerY={pointerY}
                   amplitude={ampValue}
+                  mouth={mouth}
                   pokeBurstKey={poke?.burstKey ?? 0}
                   dragSuppressClickRef={dragSuppressClickRef}
                 />

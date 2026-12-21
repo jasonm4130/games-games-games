@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { SpeakResult } from "../shared/types";
 import { getSharedAudioContext, unlockSharedAudioContext } from "./audio";
+import { createMouthTracker, type MouthShape } from "./goblinSpeech";
 
 export interface GoblinVoice {
   /** id of the message currently playing, or null */
@@ -13,6 +14,8 @@ export interface GoblinVoice {
   errorId: string | null;
   /** Live normalized voice amplitude [0..1] updated at 60fps via MotionValue (zero React re-renders). */
   amplitude: MotionValue<number>;
+  /** Live mouth shape at 60fps, or null when nothing is playing or the audio cannot be analysed. */
+  mouth: MotionValue<MouthShape | null>;
   /** Hysteresis-debounced peak flag for mouth pose transitions (>0.22 on, <0.14 off). */
   voicePeak: boolean;
   /** True while live audio energy is active (>=0.04), held for 550ms after the last non-silent sample. */
@@ -88,6 +91,7 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
   const [voicePeak, setVoicePeak] = useState(false);
   const [hasLiveAudio, setHasLiveAudio] = useState(false);
   const amplitude = useMotionValue(0);
+  const mouth = useMotionValue<MouthShape | null>(null);
 
   const clearLiveHoldTimer = useCallback(() => {
     if (liveHoldTimerRef.current !== null) {
@@ -104,6 +108,7 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     clearLiveHoldTimer();
     ampSmoothRef.current = 0;
     amplitude.set(0);
+    mouth.set(null);
     if (voicePeakRef.current) {
       voicePeakRef.current = false;
       setVoicePeak(false);
@@ -112,15 +117,15 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
       hasLiveAudioRef.current = false;
       setHasLiveAudio(false);
     }
-  }, [amplitude, clearLiveHoldTimer]);
+  }, [amplitude, mouth, clearLiveHoldTimer]);
 
   const attachAnalyserIfRunning = useCallback((audio: HTMLAudioElement): boolean => {
     const ctx = getSharedAudioContext();
     if (!ctx || ctx.state !== "running") return false;
     try {
       const analyser = analyserRef.current ?? ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.72;
+      analyser.fftSize = 1024; // ~21ms window, ~47Hz bins: enough to separate vowel formants
+      analyser.smoothingTimeConstant = 0.35;
       analyserRef.current = analyser;
       const source = ctx.createMediaElementSource(audio);
       source.connect(analyser);
@@ -136,7 +141,9 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     stopMeter();
     const analyser = analyserRef.current;
     if (!analyser) return;
-    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const bins = new Uint8Array(analyser.fftSize);
+    const spectrum = new Float32Array(analyser.frequencyBinCount);
+    const trackMouth = createMouthTracker();
     const tick = () => {
       analyser.getByteTimeDomainData(bins);
       let sumSq = 0;
@@ -150,6 +157,8 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
       const next = ampSmoothRef.current * 0.62 + target * 0.38;
       ampSmoothRef.current = next;
       amplitude.set(next < AMPLITUDE_FLOOR ? 0 : next);
+      analyser.getFloatFrequencyData(spectrum);
+      mouth.set(trackMouth(spectrum, analyser.context.sampleRate));
 
       if (!voicePeakRef.current && next > VOICE_PEAK_ON_THRESHOLD) {
         voicePeakRef.current = true;
@@ -177,7 +186,7 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [amplitude, clearLiveHoldTimer, stopMeter]);
+  }, [amplitude, mouth, clearLiveHoldTimer, stopMeter]);
 
   const releaseNodes = useCallback(() => {
     if (sourceNodeRef.current) {
@@ -317,5 +326,15 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     };
   }, [clearLiveHoldTimer, releaseNodes]);
 
-  return { speakingId, loadingId, errorId, amplitude, voicePeak, hasLiveAudio, toggle, stop };
+  return {
+    speakingId,
+    loadingId,
+    errorId,
+    amplitude,
+    mouth,
+    voicePeak,
+    hasLiveAudio,
+    toggle,
+    stop,
+  };
 }

@@ -97,6 +97,9 @@ dir — account-level resources live in the central repo.
   Imports shared Worker modules via the `worker` workspace package.
 - `tools/rulebook-prep/` — Python (uv) PDF→markdown tooling (`convert-pdfs.py`, `lib/clean.py`,
   `pyproject.toml`). Deliberately **NOT a pnpm package**, so CF Builds never runs `uv sync`.
+- `tools/goblin-rig/` — Python (uv) builder for the 3D Goblin: `uv run build.py` turns `source.glb` into
+  `apps/worker/public/art/goblin-3d-v2.glb`. Also **NOT a pnpm package**. Rename the output when it
+  changes in production, so browsers don't pair a cached model with new code.
 - Root holds workspace orchestration + shared dev tooling (Oxlint, Oxfmt, Turborepo, Changesets, tsc).
   `pnpm <script>` at root delegates via `--filter` or `turbo run`.
 

@@ -15,6 +15,7 @@ import { cn } from "./cn";
 import { playWaxSeal } from "./foley";
 import { GoblinStage } from "./Goblin";
 import { GoblinAvatar } from "./GoblinAvatar";
+import type { MouthShape } from "./goblinSpeech";
 
 interface Props {
   stepLabel: string;
@@ -22,6 +23,7 @@ interface Props {
   speaking: boolean;
   thinking?: boolean;
   amplitude?: MotionValue<number>;
+  mouth?: MotionValue<MouthShape | null>;
   voicePeak?: boolean;
   hasLiveAudio?: boolean;
   compactMobile?: boolean;
@@ -114,6 +116,7 @@ export function Parlour({
   speaking,
   thinking = false,
   amplitude,
+  mouth,
   voicePeak,
   hasLiveAudio,
   compactMobile = false,
@@ -140,6 +143,7 @@ export function Parlour({
         speaking={speaking}
         thinking={thinking}
         amplitude={amplitude}
+        mouth={mouth}
         voicePeak={voicePeak}
         hasLiveAudio={hasLiveAudio}
         lampFx={lampFx}
