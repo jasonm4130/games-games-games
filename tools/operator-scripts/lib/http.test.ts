@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
 import { fetchWithRetry } from "./http";
 
 // Tiny backoff so the real setTimeout waits are negligible (no fake timers needed).

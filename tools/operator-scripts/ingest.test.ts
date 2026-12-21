@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkInput } from "worker/shared/types";
+
 import {
   buildChunkInsertSql,
   buildEnrichDocumentContext,
@@ -95,7 +96,7 @@ describe("buildChunkInsertSql", () => {
   it("writes NULL hype_questions for a chunk whose generation returned an empty array", () => {
     const sql = buildChunkInsertSql(chunks, ids, "doc-1", [], [[], ["q1"]]);
     const rows = sql.split("\n");
-    expect(rows[0].trim().endsWith("NULL);")).toBe(true);
+    expect(rows[0]?.trim().endsWith("NULL);")).toBe(true);
     expect(rows[1]).toContain(JSON.stringify(["q1"]));
   });
 
@@ -130,7 +131,7 @@ describe("hypeQuestions", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse('["q1","q2","q3","q4","q5"]'));
     vi.stubGlobal("fetch", fetchMock);
     await hypeQuestions("doc text", [chunk("4 players, ages 10+, 45 min")]);
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string);
     const system = body.messages[0].content as string;
     expect(system).toMatch(/player/i);
     expect(system).toMatch(/playtime|play time|min/i);
@@ -145,8 +146,8 @@ describe("hypeQuestions", () => {
     const fetchMock = vi.fn().mockImplementation(() => jsonResponse('["q1","q2","q3","q4","q5"]'));
     vi.stubGlobal("fetch", fetchMock);
     await hypeQuestions("doc text", [chunk("chunk one"), chunk("chunk two")]);
-    const system1 = JSON.parse(fetchMock.mock.calls[0][1].body as string).messages[0].content;
-    const system2 = JSON.parse(fetchMock.mock.calls[1][1].body as string).messages[0].content;
+    const system1 = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string).messages[0].content;
+    const system2 = JSON.parse(fetchMock.mock.calls[1]?.[1]?.body as string).messages[0].content;
     expect(system1).toBe(system2);
   });
 
@@ -271,7 +272,7 @@ describe("single-pass enrichment helpers", () => {
         },
       ]);
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+      const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string);
       expect(body.messages[0].content).toMatch(/3-5 questions/);
       expect(body.messages[0].content).toMatch(/can I/i);
     } finally {

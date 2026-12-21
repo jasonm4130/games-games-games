@@ -73,7 +73,7 @@ export function parseChoiceAnswer(raw: unknown): ClefChoiceAnswer {
   const probs = obj.probabilities && typeof obj.probabilities === "object" ? obj.probabilities : {};
   let option = obj.choice ?? obj.answer ?? obj.option;
   if (!option && Object.keys(probs).length > 0) {
-    option = Object.entries(probs).sort((a, b) => b[1] - a[1])[0]?.[0];
+    option = Object.entries(probs).toSorted((a, b) => b[1] - a[1])[0]?.[0];
   }
   const normalized: AnswerabilityLabel =
     option === "unanswerable" || option === "partial" || option === "answerable"
@@ -169,14 +169,11 @@ export async function clefRerankAndGate(
   };
 
   const modelId = CLEF_MODELS[model];
-  const raw = (await (ai.run as (m: string, i: Record<string, unknown>) => Promise<unknown>)(
-    modelId,
-    {
-      model,
-      state: { game: gameName, question: query, passages },
-      questions,
-    },
-  )) as ClefRawResponse;
+  const raw = (await ai.run(modelId, {
+    model,
+    state: { game: gameName, question: query, passages },
+    questions,
+  })) as ClefRawResponse;
 
   const answers = raw.answers ?? {};
   const scores = passages.map((_, i) => parseScoreAnswer(answers[`p${i}`]));
@@ -185,7 +182,7 @@ export async function clefRerankAndGate(
   // Stable sort: highest expected score first, ties broken by original RRF rank (ascending index).
   const rankedIndices = passages
     .map((_, i) => i)
-    .sort((a, b) => {
+    .toSorted((a, b) => {
       const diff = (scores[b] ?? 0) - (scores[a] ?? 0);
       return diff !== 0 ? diff : a - b;
     })
@@ -237,10 +234,7 @@ export async function clefScopeGate(
   if (lastGroundedQuery) state.previous_question = lastGroundedQuery;
 
   const modelId = CLEF_MODELS[model];
-  const raw = (await (ai.run as (m: string, i: Record<string, unknown>) => Promise<unknown>)(
-    modelId,
-    { model, state, questions },
-  )) as ClefRawResponse;
+  const raw = (await ai.run(modelId, { model, state, questions })) as ClefRawResponse;
 
   const answers = raw.answers ?? {};
   return {

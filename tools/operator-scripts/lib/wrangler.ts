@@ -10,6 +10,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
 import { fetchWithRetry } from "./http";
 
 const execFileP = promisify(execFile);
@@ -185,7 +186,7 @@ export async function mapWithConcurrency<T, R>(
 /** Nearest-rank percentile over a numeric array (returns NaN for empty input). */
 export function percentile(values: number[], p: number): number {
   if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.toSorted((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return sorted[idx] ?? Number.NaN;
 }

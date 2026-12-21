@@ -17,7 +17,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+
 import { ALL_EMBEDDING_MODELS, EMBEDDING_MODEL, type EmbeddingModel } from "worker/rag/models";
+
 import {
   D1_DATABASE,
   d1Select,
@@ -120,6 +122,14 @@ function parseQs(raw: string | null): string[] {
   }
 }
 
+function numOrNull(n: number | null): string {
+  return n === null ? "NULL" : String(n);
+}
+
+function strOrNull(s: string | null): string {
+  return s === null ? "NULL" : sqlStr(s);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -197,8 +207,6 @@ async function main(): Promise<void> {
 
   const ndjsonLines: string[] = [];
   let qi = 0;
-  const numOrNull = (n: number | null) => (n === null ? "NULL" : String(n));
-  const strOrNull = (s: string | null) => (s === null ? "NULL" : sqlStr(s));
 
   chunks.forEach((c, i) => {
     const newChunkId = randomUUID();

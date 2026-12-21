@@ -1,11 +1,9 @@
 import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
 import { defineConfig } from "vitest/config";
 
-// Tests run inside the Workers runtime (Miniflare). We use a minimal local config
-// rather than pointing at wrangler.jsonc, because the AI and Vectorize bindings are
-// remote-only (`remote: true`) and would require live Cloudflare auth to start the
-// pool. Worker-integration tests that need D1/R2/the agent can extend `miniflare`
-// here with local bindings and mock AI/Vectorize.
+// Server tests run inside the Workers runtime (Miniflare). Client component/hook tests run in
+// `vitest.client.config.ts` on `happy-dom`. We use a minimal local config rather than pointing at
+// wrangler.jsonc, because the AI and Vectorize bindings are remote-only (`remote: true`).
 export default defineConfig({
   plugins: [
     cloudflareTest({
@@ -15,4 +13,7 @@ export default defineConfig({
       },
     }),
   ],
+  test: {
+    include: ["src/server/**/*.test.ts"],
+  },
 });

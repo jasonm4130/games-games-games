@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+
 import type { DocumentKind } from "../../shared/types";
 import { DENSE_OVERFETCH_N, RERANK_MIN_SCORE, RERANK_MODEL, RETRIEVAL_MIN_SCORE } from "./models";
 
@@ -130,14 +131,14 @@ describe("retrieve", () => {
     const { env, query } = build({ matches: [{ id: "c1", score: 0.9 }], rows: [row("c1")] });
     await retrieve(env, "q", { gameId: "g1" });
     expect(query).toHaveBeenCalledOnce();
-    const options = query.mock.calls[0][1] as { filter: unknown; topK: number };
+    const options = query.mock.calls[0]?.[1] as { filter: unknown; topK: number };
     expect(options.filter).toEqual({ game_id: "g1" });
   });
 
   it("over-fetches the dense leg at DENSE_OVERFETCH_N (ADR 0009 D5, headroom for question-vector dupes)", async () => {
     const { env, query } = build({ matches: [{ id: "c1", score: 0.9 }], rows: [row("c1")] });
     await retrieve(env, "q", { gameId: "g1" });
-    const options = query.mock.calls[0][1] as { topK: number };
+    const options = query.mock.calls[0]?.[1] as { topK: number };
     expect(options.topK).toBe(DENSE_OVERFETCH_N);
   });
 
@@ -289,7 +290,7 @@ describe("retrieve", () => {
       ftsIds: ["c2"],
     });
     const out = await retrieve(env, "q", { gameId: "g1" });
-    expect(out.map((r) => r.chunk.id).sort()).toEqual(["c1", "c2"]);
+    expect(out.map((r) => r.chunk.id).toSorted()).toEqual(["c1", "c2"]);
     // A lexical-only hit had no dense cosine score, so its preserved score is 0.
     expect(out.find((r) => r.chunk.id === "c2")?.score).toBe(0);
   });
@@ -355,9 +356,9 @@ describe("retrieve", () => {
     expect(rerankCall).toBeDefined();
     const contexts =
       (rerankCall?.[1] as { contexts: { text: string }[] } | undefined)?.contexts ?? [];
-    expect(contexts[0].text).toContain("Do I need the whole color set before building houses?");
-    expect(contexts[0].text).toContain("text for c1");
-    expect(contexts[1].text).toBe("text for c2"); // no questions -> prose only
+    expect(contexts[0]?.text).toContain("Do I need the whole color set before building houses?");
+    expect(contexts[0]?.text).toContain("text for c1");
+    expect(contexts[1]?.text).toBe("text for c2"); // no questions -> prose only
     expect(out.find((r) => r.chunk.id === "c1")?.chunk.text).toBe("text for c1"); // citations untouched
   });
 
@@ -371,7 +372,7 @@ describe("retrieve", () => {
     expect(rerankCall).toBeDefined();
     const contexts =
       (rerankCall?.[1] as { contexts: { text: string }[] } | undefined)?.contexts ?? [];
-    expect(contexts[0].text).toBe("text for c1");
+    expect(contexts[0]?.text).toBe("text for c1");
   });
 
   it("supports reranker='none' (skips reranker call and slices fused top-K)", async () => {

@@ -11,8 +11,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+
 import { AutoTokenizer } from "@huggingface/transformers";
 import { EMBEDDING_MODEL } from "worker/rag/models";
+
 import {
   d1File,
   embedAll,
@@ -72,7 +74,7 @@ async function main(): Promise<void> {
   const concurrency = Math.max(1, Number.parseInt(values.concurrency ?? "3", 10) || 3);
   const provider: "workers-ai" | "moonshot" =
     values["llm-provider"] === "moonshot" ? "moonshot" : "workers-ai";
-  const dryRun = values["dry-run"] === true;
+  const dryRun = values["dry-run"];
 
   const whereGame = gameFilter ? `AND g.name = ${sqlStr(gameFilter)}` : "";
   const docs = await d1Select<DocRow>(
@@ -192,15 +194,19 @@ async function main(): Promise<void> {
       let qi = 0;
       for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
         const chunk = chunks[cIdx];
+        const cVec = chunkVectors[cIdx];
+        if (!chunk || !cVec) throw new Error(`Missing chunk/vector at index ${cIdx}`);
         records.push({
           id: chunk.id,
-          values: chunkVectors[cIdx],
+          values: cVec,
           metadata: { game_id: doc.game_id, document_id: doc.id },
         });
         for (let i = 0; i < (enriched[cIdx]?.questions.length ?? 0); i++) {
+          const qVec = questionVectors[qi];
+          if (!qVec) throw new Error(`Missing question vector at index ${qi}`);
           records.push({
             id: `${chunk.id}#q${i}`,
-            values: questionVectors[qi],
+            values: qVec,
             metadata: { game_id: doc.game_id, document_id: doc.id },
           });
           qi++;

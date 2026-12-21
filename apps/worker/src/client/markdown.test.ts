@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { tokenizeBlocks, tokenizeInline } from "./markdown";
 
 describe("tokenizeInline", () => {
@@ -31,8 +32,20 @@ describe("tokenizeBlocks", () => {
     const out = tokenizeBlocks("Intro line.\n\n- Alpha\n- Beta\n\n1. First\n2. Second");
     expect(out).toEqual([
       { type: "p", text: "Intro line." },
-      { type: "ul", items: ["Alpha", "Beta"] },
-      { type: "ol", items: ["First", "Second"] },
+      {
+        type: "ul",
+        items: [
+          { id: "u-1", text: "Alpha" },
+          { id: "u-2", text: "Beta" },
+        ],
+      },
+      {
+        type: "ol",
+        items: [
+          { id: "o-3", text: "First" },
+          { id: "o-4", text: "Second" },
+        ],
+      },
     ]);
   });
 });

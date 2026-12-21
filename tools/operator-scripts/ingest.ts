@@ -41,6 +41,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
 import { AutoTokenizer } from "@huggingface/transformers";
 import { chunkMarkdown } from "worker/rag/chunk";
 import {
@@ -50,6 +51,7 @@ import {
   extractAiText,
 } from "worker/rag/models";
 import type { ChunkInput, DocumentKind } from "worker/shared/types";
+
 import { fetchWithRetry } from "./lib/http";
 import {
   D1_DATABASE,
@@ -225,7 +227,9 @@ export async function mapWithConcurrency<T, R>(
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (cursor < items.length) {
       const i = cursor++;
-      results[i] = await fn(items[i], i);
+      const item = items[i];
+      if (item === undefined) continue;
+      results[i] = await fn(item, i);
     }
   });
   await Promise.all(workers);
@@ -544,6 +548,10 @@ export async function hypeQuestions(
  * an empty question array all fall through to NULL — so a caller running without
  * --contextual/--hype passes `[]` and gets rows identical to before either flag existed.
  */
+function numOrNull(n: number | null): string {
+  return n === null ? "NULL" : String(n);
+}
+
 export function buildChunkInsertSql(
   chunks: ChunkInput[],
   chunkIds: string[],
@@ -551,13 +559,14 @@ export function buildChunkInsertSql(
   blurbs: string[],
   hypeQs: string[][],
 ): string {
-  const numOrNull = (n: number | null) => (n === null ? "NULL" : String(n));
   return chunks
     .map((chunk, i) => {
+      const chunkId = chunkIds[i];
+      if (!chunkId) throw new Error(`Missing chunkId at index ${i}`);
       const blurbSql = blurbs[i] ? sqlStr(blurbs[i]) : "NULL";
       const headingSql = chunk.headingPath ? sqlStr(chunk.headingPath) : "NULL";
       const hypeSql = hypeQs[i]?.length ? sqlStr(JSON.stringify(hypeQs[i])) : "NULL";
-      return `INSERT INTO chunks (id, document_id, ordinal, text, page_start, page_end, context_blurb, heading_path, hype_questions) VALUES (${sqlStr(chunkIds[i])}, ${sqlStr(documentId)}, ${i}, ${sqlStr(chunk.text)}, ${numOrNull(chunk.pageStart)}, ${numOrNull(chunk.pageEnd)}, ${blurbSql}, ${headingSql}, ${hypeSql});`;
+      return `INSERT INTO chunks (id, document_id, ordinal, text, page_start, page_end, context_blurb, heading_path, hype_questions) VALUES (${sqlStr(chunkId)}, ${sqlStr(documentId)}, ${i}, ${sqlStr(chunk.text)}, ${numOrNull(chunk.pageStart)}, ${numOrNull(chunk.pageEnd)}, ${blurbSql}, ${headingSql}, ${hypeSql});`;
     })
     .join("\n");
 }
@@ -597,8 +606,8 @@ async function main(): Promise<void> {
   const edition = values.edition?.trim() || null;
   const kind = values.kind as DocumentKind;
   if (!VALID_KINDS.includes(kind)) fail(`--kind must be one of ${VALID_KINDS.join(", ")}`);
-  const contextual = values.contextual === true;
-  const hype = values.hype === true;
+  const contextual = values.contextual;
+  const hype = values.hype;
 
   const { accountId, aiToken } = await resolveCloudflareAuth();
 
@@ -713,10 +722,14 @@ async function main(): Promise<void> {
     const questionRecords: VectorRecord[] = [];
     let qi = 0;
     for (let c = 0; c < chunks.length; c++) {
+      const chunkId = chunkIds[c];
+      if (!chunkId) throw new Error(`Missing chunkId at index ${c}`);
       for (let i = 0; i < (hypeQs[c]?.length ?? 0); i++) {
+        const qVec = questionVectors[qi];
+        if (!qVec) throw new Error(`Missing question vector at index ${qi}`);
         questionRecords.push({
-          id: `${chunkIds[c]}#q${i}`,
-          values: questionVectors[qi],
+          id: `${chunkId}#q${i}`,
+          values: qVec,
           metadata: { game_id: gameId, document_id: documentId },
         });
         qi++;
@@ -727,17 +740,17 @@ async function main(): Promise<void> {
         (questionRecords.length > 0 ? ` + ${questionRecords.length} HyPE question vectors` : "") +
         " to Vectorize",
     );
-    await vectorizeUpsert(
-      [
-        ...chunks.map((_, i) => ({
-          id: chunkIds[i],
-          values: vectors[i],
-          metadata: { game_id: gameId, document_id: documentId },
-        })),
-        ...questionRecords,
-      ],
-      join(workdir, "vectors.ndjson"),
-    );
+    const chunkRecords: VectorRecord[] = chunks.map((_, i) => {
+      const id = chunkIds[i];
+      const vec = vectors[i];
+      if (!id || !vec) throw new Error(`Missing chunk vector/id at index ${i}`);
+      return {
+        id,
+        values: vec,
+        metadata: { game_id: gameId, document_id: documentId },
+      };
+    });
+    await vectorizeUpsert([...chunkRecords, ...questionRecords], join(workdir, "vectors.ndjson"));
 
     await d1Run(
       `UPDATE documents SET status = 'ready', chunks_count = ${chunks.length}, ingested_at = datetime('now') WHERE id = ${sqlStr(documentId)}`,

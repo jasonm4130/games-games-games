@@ -1,5 +1,8 @@
 import type { UIMessage } from "ai";
+
 import type { Citation, RulesUIMessage } from "../shared/types";
+
+export { DEFAULT_BADGE, GAME_BADGE_SLUGS, gameBadgeFor } from "./gameRegistry";
 
 /** Concatenate the text parts of a message. */
 export function textOf(message: UIMessage): string {
@@ -30,18 +33,26 @@ export function sourceLabel(citation: Citation): string {
 }
 
 /**
- * The parlour palette for a Game's token shape on its "hoard" card. The design uses a fixed set
- * of accents rather than a per-game hue, so each card gets a stable colour from this palette
- * (chosen by hashing the id) — varied on the shelf, deterministic, zero per-game assets.
+ * The parlour palette for a Game's enamel token and cloth spine on its "hoard" card. The design
+ * uses a fixed set of jewel-toned accents rather than a per-game hue, so each card gets a stable
+ * colour from this palette (chosen by hashing the id) — varied on the shelf, deterministic, zero
+ * per-game assets.
  */
-const TOKEN_PALETTE = ["#ee6a4d", "#c98a3a", "#7d5ea8", "#3f7d8f", "#2f7d4f", "#e8b04b", "#d4512f"];
+const TOKEN_PALETTE = [
+  "#a63232",
+  "#b87a24",
+  "#65488f",
+  "#246f7a",
+  "#216944",
+  "#c99635",
+  "#ad4a2a",
+] as const;
 
 export function tokenColorFor(id: string): string {
   let hash = 0;
   for (let i = 0; i < id.length; i++) {
     hash = (hash * 31 + id.charCodeAt(i)) | 0;
   }
-  return TOKEN_PALETTE[
-    ((hash % TOKEN_PALETTE.length) + TOKEN_PALETTE.length) % TOKEN_PALETTE.length
-  ];
+  const idx = ((hash % TOKEN_PALETTE.length) + TOKEN_PALETTE.length) % TOKEN_PALETTE.length;
+  return TOKEN_PALETTE[idx] ?? TOKEN_PALETTE[0];
 }

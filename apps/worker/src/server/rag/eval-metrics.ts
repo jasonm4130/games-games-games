@@ -13,7 +13,7 @@ export function parseCitationMarkers(answer: string): number[] {
     // Only 1-based markers are valid passage references; [0] is never a passage.
     if (n >= 1) markers.add(n);
   }
-  return [...markers].sort((a, b) => a - b);
+  return [...markers].toSorted((a, b) => a - b);
 }
 
 /**

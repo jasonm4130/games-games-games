@@ -9,7 +9,14 @@ import {
 } from "ai";
 import { sql } from "drizzle-orm";
 import { createWorkersAI } from "workers-ai-provider";
-import type { GameSummary, RulesAgentState, RulesUIMessage, SpeakResult } from "../shared/types";
+
+import type {
+  GameSummary,
+  RulesAgentRpc,
+  RulesAgentState,
+  RulesUIMessage,
+  SpeakResult,
+} from "../shared/types";
 import { retrieveWithFollowup, speakableText, toCitations } from "./agent-core";
 import { db } from "./db";
 import { dailyUsage, ttsDailyUsage } from "./db/schema";
@@ -33,11 +40,11 @@ const NOT_COVERED = "That is not in my rulebook.";
 const TOO_FAST = "Easy — the goblin only flips pages so fast. Wait a moment, then ask again.";
 const NAPPING = "The hoard is closed for the day — too many questions. Come back tomorrow.";
 
-export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
-  maxPersistedMessages = 100;
+export class RulesAgent extends AIChatAgent<Env, RulesAgentState> implements RulesAgentRpc {
+  override maxPersistedMessages = 100;
 
   /** Active Game persists in DO state, surviving hibernation (ADR 0004). */
-  initialState: RulesAgentState = { activeGameId: undefined };
+  override initialState: RulesAgentState = { activeGameId: undefined };
 
   /** Select the Game this Session asks about; the client calls this via the agent stub. */
   @callable()
@@ -72,8 +79,8 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
         id: r.id,
         name: r.name,
         edition: r.edition,
-        documentCount: Number(r.documentCount ?? 0),
-        expansionCount: Number(r.expansionCount ?? 0),
+        documentCount: r.documentCount,
+        expansionCount: r.expansionCount,
       }));
     } catch {
       return [];
@@ -150,9 +157,10 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
    * scheduler fires expireSession and the DO — messages and all — is destroyed.
    */
   private async resetExpiry(): Promise<void> {
-    for (const s of await this.listSchedules()) {
-      if (s.callback === EXPIRE_CALLBACK) await this.cancelSchedule(s.id);
-    }
+    const schedules = await this.listSchedules();
+    await Promise.all(
+      schedules.filter((s) => s.callback === EXPIRE_CALLBACK).map((s) => this.cancelSchedule(s.id)),
+    );
     await this.schedule(INACTIVITY_TTL_SECONDS, EXPIRE_CALLBACK);
   }
 
@@ -178,7 +186,7 @@ export class RulesAgent extends AIChatAgent<Env, RulesAgentState> {
     return createUIMessageStreamResponse({ stream });
   }
 
-  async onChatMessage(
+  override async onChatMessage(
     // The framework invokes this with a no-op callback; persistence happens automatically
     // via toUIMessageStreamResponse(), so it is intentionally unused. Type is pulled from
     // the base signature to avoid guessing the AI SDK export name.

@@ -26,7 +26,7 @@
     "answerability-eval": "pnpm --filter operator-scripts answerability-eval",
     "changeset": "changeset",
     "version-packages": "changeset version",
-    "lint": "oxlint --deny-warnings && oxfmt --check",
+    "lint": "oxlint --type-aware --deny-warnings && oxfmt --check",
     "format": "oxfmt",
     "check": "pnpm lint && turbo run typecheck",
     "test": "turbo run test"
@@ -36,6 +36,7 @@
     "@types/node": "^25.0.0",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
     "turbo": "^2.11.17",
     "typescript": "^6.0.0"
   },

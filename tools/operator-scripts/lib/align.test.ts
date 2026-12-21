@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { acceptHeal, alignmentInsertions } from "./align";
 
 describe("alignmentInsertions", () => {

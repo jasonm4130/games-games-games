@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
 import { GENERATION_MODEL } from "./rag/models";
 import {
   signSpeakToken,
@@ -15,7 +16,10 @@ import {
 // so we only exercise the Hono route layer (which is all this test suite cares about).
 // index.ts also imports MAX_OUTPUT_TOKENS from agent.ts (the shared output cap), so the mock must
 // expose it too — vitest throws on access to an export the factory omits.
-vi.mock("./agent", () => ({ RulesAgent: class {}, MAX_OUTPUT_TOKENS: 600 }));
+vi.mock("./agent", () => ({
+  RulesAgent: function MockRulesAgent() {},
+  MAX_OUTPUT_TOKENS: 600,
+}));
 
 // The eval routes import retrieve()/retrieveDetailed() directly (they pull in Vectorize + AI
 // bindings, remote-only in the workers pool), so mock the module — these tests assert only the
@@ -59,8 +63,8 @@ describe("synthesizeSpeech", () => {
     vi.stubGlobal("fetch", fetchMock);
     await synthesizeSpeech(fakeEnv(), "hello");
     const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(String(call[0])).toContain("wXvR48IpOq9HACltTmt7/stream");
-    expect(String(call[0])).toContain(`output_format=${TTS_OUTPUT_FORMAT}`);
+    expect(call[0]).toContain("wXvR48IpOq9HACltTmt7/stream");
+    expect(call[0]).toContain(`output_format=${TTS_OUTPUT_FORMAT}`);
     expect(TTS_MODEL_ID).toBe("eleven_flash_v2_5");
     expect(call[1].headers).toMatchObject({ "xi-api-key": "test-key" });
     expect(JSON.parse(call[1].body as string)).toMatchObject({
@@ -205,7 +209,7 @@ describe("POST /api/eval/retrieve (secret-gated)", () => {
   });
 
   it("404s when EVAL_SECRET is unset (endpoint invisible)", async () => {
-    const env = fakeEnv({ EVAL_SECRET: undefined } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: undefined });
     const res = await evalRequest(
       "/api/eval/retrieve",
       { gameId: "g1", query: "q" },
@@ -217,27 +221,27 @@ describe("POST /api/eval/retrieve (secret-gated)", () => {
   });
 
   it("404s on a header mismatch", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: "right" });
     const res = await evalRequest("/api/eval/retrieve", { gameId: "g1", query: "q" }, env, "wrong");
     expect(res.status).toBe(404);
     expect(retrieveDetailedMock).not.toHaveBeenCalled();
   });
 
   it("404s when the header is absent", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: "right" });
     const res = await evalRequest("/api/eval/retrieve", { gameId: "g1", query: "q" }, env);
     expect(res.status).toBe(404);
   });
 
   it("returns final ids, scores, and the candidate window on the right secret", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: "right" });
     const res = await evalRequest("/api/eval/retrieve", { gameId: "g1", query: "q" }, env, "right");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ final: ["c1"], scores: [0.8], candidates: ["c1", "c2"] });
   });
 
   it("passes mode 'dense' through to retrieveDetailed for the dense baseline", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: "right" });
     await evalRequest(
       "/api/eval/retrieve",
       { gameId: "g1", query: "q", mode: "dense" },
@@ -252,7 +256,7 @@ describe("POST /api/eval/retrieve (secret-gated)", () => {
   });
 
   it("400s on a missing gameId even with the right secret", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: "right" });
     const res = await evalRequest("/api/eval/retrieve", { query: "q" }, env, "right");
     expect(res.status).toBe(400);
   });
@@ -277,7 +281,7 @@ describe("POST /api/eval/answer (secret-gated)", () => {
   });
 
   it("404s when EVAL_SECRET is unset (endpoint invisible)", async () => {
-    const env = fakeEnv({ EVAL_SECRET: undefined } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: undefined });
     const res = await evalRequest(
       "/api/eval/answer",
       { gameId: "g1", query: "q" },
@@ -289,7 +293,7 @@ describe("POST /api/eval/answer (secret-gated)", () => {
   });
 
   it("400s on a missing query even with the right secret", async () => {
-    const env = fakeEnv({ EVAL_SECRET: "right" } as Partial<Env>);
+    const env = fakeEnv({ EVAL_SECRET: "right" });
     const res = await evalRequest("/api/eval/answer", { gameId: "g1" }, env, "right");
     expect(res.status).toBe(400);
   });

@@ -1,5 +1,9 @@
+import { Tooltip } from "radix-ui";
 import type { ReactNode } from "react";
+
 import type { Citation } from "../shared/types";
+import { playParchmentRustle } from "./foley";
+import { sourceLabel } from "./theme";
 
 export interface InlineToken {
   type: "text" | "bold" | "italic" | "code" | "cite";
@@ -41,8 +45,8 @@ export function tokenizeInline(text: string): InlineToken[] {
 
 export type BlockToken =
   | { type: "p"; text: string }
-  | { type: "ul"; items: string[] }
-  | { type: "ol"; items: string[] };
+  | { type: "ul"; items: Array<{ id: string; text: string }> }
+  | { type: "ol"; items: Array<{ id: string; text: string }> };
 
 /** Split ruling text into paragraphs, bullet lists, and numbered lists. */
 export function tokenizeBlocks(text: string): BlockToken[] {
@@ -50,7 +54,8 @@ export function tokenizeBlocks(text: string): BlockToken[] {
   const blocks: BlockToken[] = [];
   let para: string[] = [];
   let listType: "ul" | "ol" | null = null;
-  let listItems: string[] = [];
+  let listItems: Array<{ id: string; text: string }> = [];
+  let itemSeq = 0;
 
   const flushPara = () => {
     if (para.length > 0) {
@@ -74,19 +79,21 @@ export function tokenizeBlocks(text: string): BlockToken[] {
       continue;
     }
     const ulMatch = line.match(/^[-*•]\s+(.*)$/);
-    if (ulMatch) {
+    if (ulMatch?.[1] !== undefined) {
       flushPara();
       if (listType !== "ul") flushList();
       listType = "ul";
-      listItems.push(ulMatch[1]);
+      itemSeq += 1;
+      listItems.push({ id: `u-${itemSeq}`, text: ulMatch[1] });
       continue;
     }
     const olMatch = line.match(/^\d+[.)]\s+(.*)$/);
-    if (olMatch) {
+    if (olMatch?.[1] !== undefined) {
       flushPara();
       if (listType !== "ol") flushList();
       listType = "ol";
-      listItems.push(olMatch[1]);
+      itemSeq += 1;
+      listItems.push({ id: `o-${itemSeq}`, text: olMatch[1] });
       continue;
     }
     flushList();
@@ -109,27 +116,53 @@ function renderInline(
     if (tok.type === "italic") return <em key={key}>{tok.value}</em>;
     if (tok.type === "code") {
       return (
-        <code key={key} className="ruling__code">
+        <code
+          key={key}
+          className="rounded border border-brass-700/20 bg-espresso-950/8 px-1.5 py-0.5 font-mono text-[0.83em] text-espresso-900"
+        >
           {tok.value}
         </code>
       );
     }
     if (tok.type === "cite" && tok.citeNumber !== undefined) {
-      const citation = citations[tok.citeNumber - 1];
-      if (citation) {
-        return (
-          <button
-            key={key}
-            type="button"
-            className="inlinecite"
-            onClick={() => onOpenCitation(citation, tok.citeNumber as number)}
-            title={`Open citation [${tok.citeNumber}] — ${citation.documentTitle}`}
-          >
-            [{tok.citeNumber}]
-          </button>
-        );
+      const citeNum = tok.citeNumber;
+      const citation = citations[citeNum - 1];
+      if (!citation) {
+        return <span key={key}>{tok.value}</span>;
       }
-      return <span key={key}>{tok.value}</span>;
+      const meta = sourceLabel(citation);
+      return (
+        <Tooltip.Root key={key}>
+          <Tooltip.Trigger asChild>
+            <button
+              type="button"
+              onClick={() => {
+                playParchmentRustle();
+                onOpenCitation(citation, citeNum);
+              }}
+              aria-label={`Open citation ${citeNum}: ${citation.documentTitle}${meta ? `, ${meta}` : ""}`}
+              className="mx-0.5 inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-full bg-wax-600 px-1 align-super font-mono text-[9.5px] leading-none font-bold text-parchment-50 shadow-[0_1px_2px_rgba(35,10,10,0.38),inset_0_1px_0_rgba(255,235,220,0.35)] transition-all hover:-translate-y-px hover:bg-wax-700"
+            >
+              {citeNum}
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Content
+              side="top"
+              sideOffset={6}
+              className="surface-walnut z-[70] max-w-[260px] rounded-lg border border-brass-400/45 px-2.5 py-1.5 text-left shadow-[0_10px_28px_rgba(4,2,1,0.58)]"
+            >
+              <div className="font-sans text-[12px] leading-snug font-semibold text-parchment-50">
+                [{citeNum}] {citation.documentTitle}
+              </div>
+              {meta ? (
+                <div className="mt-0.5 font-mono text-[10px] text-brass-200/85">{meta}</div>
+              ) : null}
+              <Tooltip.Arrow className="fill-walnut-900" />
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        </Tooltip.Root>
+      );
     }
     return <span key={key}>{tok.value}</span>;
   });
@@ -152,8 +185,10 @@ export function RulingText({
         if (block.type === "ul") {
           return (
             <ul key={key} className="ruling-md__list">
-              {block.items.map((item, j) => (
-                <li key={j}>{renderInline(item, citations, onOpenCitation, `${key}-u${j}`)}</li>
+              {block.items.map((item) => (
+                <li key={item.id}>
+                  {renderInline(item.text, citations, onOpenCitation, `${key}-${item.id}`)}
+                </li>
               ))}
             </ul>
           );
@@ -161,8 +196,10 @@ export function RulingText({
         if (block.type === "ol") {
           return (
             <ol key={key} className="ruling-md__list">
-              {block.items.map((item, j) => (
-                <li key={j}>{renderInline(item, citations, onOpenCitation, `${key}-o${j}`)}</li>
+              {block.items.map((item) => (
+                <li key={item.id}>
+                  {renderInline(item.text, citations, onOpenCitation, `${key}-${item.id}`)}
+                </li>
               ))}
             </ol>
           );

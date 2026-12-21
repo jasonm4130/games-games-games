@@ -10,7 +10,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
+
 import { EMBEDDING_MODEL } from "worker/rag/models";
+
 import { fetchWithRetry } from "./lib/http";
 import { splitSections } from "./lib/markdown";
 import { charPreservationRatio, missingNumbers } from "./lib/preserve";
@@ -28,13 +30,16 @@ async function cosineToRaw(
     { accountId, aiToken },
   );
   const [a, b] = result.data;
+  if (!a || !b) throw new Error("Missing embeddings for cosine comparison");
   let dot = 0;
   let na = 0;
   let nb = 0;
   for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    dot += av * bv;
+    na += av * av;
+    nb += bv * bv;
   }
   return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1);
 }
@@ -93,9 +98,12 @@ async function main(): Promise<void> {
   const sections = [];
   let hardFails = 0;
   for (let i = 0; i < rawSecs.length; i++) {
-    const missing = missingNumbers(rawSecs[i], healedSecs[i]);
-    const preservation = charPreservationRatio(rawSecs[i], healedSecs[i]);
-    const similarity = await cosineToRaw(rawSecs[i], healedSecs[i], accountId, aiToken);
+    const rawSec = rawSecs[i];
+    const healedSec = healedSecs[i];
+    if (rawSec === undefined || healedSec === undefined) continue;
+    const missing = missingNumbers(rawSec, healedSec);
+    const preservation = charPreservationRatio(rawSec, healedSec);
+    const similarity = await cosineToRaw(rawSec, healedSec, accountId, aiToken);
     const hardFail = missing.length > 0 || preservation < minPres;
     if (hardFail) hardFails++;
     sections.push({
@@ -115,10 +123,14 @@ async function main(): Promise<void> {
   const step =
     sampleN > 0 ? Math.max(1, Math.floor(sections.length / sampleN)) : sections.length + 1;
   for (let i = 0; i < sections.length; i += step) {
-    const verdict = await judgeFaithful(rawSecs[i], healedSecs[i], judgeApiKey);
-    sections[i].judge = verdict;
+    const rawSec = rawSecs[i];
+    const healedSec = healedSecs[i];
+    const sec = sections[i];
+    if (rawSec === undefined || healedSec === undefined || !sec) continue;
+    const verdict = await judgeFaithful(rawSec, healedSec, judgeApiKey);
+    sec.judge = verdict;
     if (!verdict.startsWith("FAITHFUL")) {
-      sections[i].hardFail = true;
+      sec.hardFail = true;
       hardFails++;
     }
   }

@@ -10,6 +10,7 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+
 import { acceptHeal } from "./lib/align";
 import { fetchWithRetry } from "./lib/http";
 import { splitSections } from "./lib/markdown";
@@ -61,8 +62,10 @@ async function main(): Promise<void> {
   console.log(`-> healing ${sections.length} sections from ${inPath}`);
   const healed: string[] = [];
   for (let i = 0; i < sections.length; i++) {
+    const section = sections[i];
+    if (section === undefined) continue;
     console.log(`  section ${i + 1}/${sections.length}`);
-    healed.push(await healSection(sections[i], apiKey));
+    healed.push(await healSection(section, apiKey));
   }
   await writeFile(outPath, healed.join("\n"));
   console.log(`-> wrote ${outPath}`);
