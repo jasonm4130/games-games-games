@@ -1,5 +1,6 @@
 import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
+
 import type { RetrievedChunk } from "../shared/types";
 import { retrieveWithFollowup, speakableText, toCitations } from "./agent-core";
 
@@ -44,7 +45,7 @@ describe("retrieveWithFollowup", () => {
 });
 
 function msg(parts: UIMessage["parts"]): UIMessage {
-  return { id: "m1", role: "assistant", parts } as UIMessage;
+  return { id: "m1", role: "assistant", parts };
 }
 
 describe("speakableText", () => {

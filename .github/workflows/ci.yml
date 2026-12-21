@@ -28,9 +28,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Oxlint + Oxfmt + Turborepo typecheck.
       - run: pnpm check
-      # Vitest via Turborepo (worker on Workers pool + operator-scripts on Node pool).
+      # Vitest via Turborepo (worker server/client + operator-scripts).
       - run: pnpm test
-      # `pnpm build` is intentionally omitted: it needs live Cloudflare bindings (Vectorize, D1).
+      # Verify both Worker and client bundles build cleanly (no live CF tokens needed).
+      - run: pnpm build
 
   rulebook-prep:
     runs-on: ubuntu-latest

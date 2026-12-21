@@ -29,7 +29,9 @@
 
 import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+
 import { GENERATION_MODEL } from "worker/rag/models";
+
 import {
   d1Select,
   fail,
@@ -67,7 +69,7 @@ function fallbackEvidence(chunkText: string): string {
     // Gate on the NORMALIZED length (what eval.ts resolves against), not raw — a whitespace-heavy
     // line could be ≥12 raw chars but normalize below the 12-char floor and match multiple chunks.
     .filter((line) => normalize(line).length >= 12 && line.length <= 120)
-    .sort((a, b) => b.length - a.length);
+    .toSorted((a, b) => b.length - a.length);
   return lines[0] ?? chunkText.trim().slice(0, 120);
 }
 

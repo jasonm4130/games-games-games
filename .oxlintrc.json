@@ -1,17 +1,28 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "unicorn", "oxc", "react", "import", "vitest"],
+  "plugins": ["typescript", "unicorn", "oxc", "react", "jsx-a11y", "import", "promise", "vitest"],
   "categories": {
-    "correctness": "error"
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "error"
   },
   "rules": {
     "typescript/no-explicit-any": "error",
     "typescript/consistent-type-imports": "error",
+    "typescript/no-unsafe-type-assertion": "off",
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
     "react/no-danger": "error",
+    "react/react-in-jsx-scope": "off",
     "unicorn/no-new-array": "off",
-    "vitest/require-mock-type-parameters": "off",
+    "unicorn/no-array-sort": "error",
+    "unicorn/prefer-add-event-listener": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/prefer-optional-catch-binding": "error",
+    "unicorn/prefer-string-starts-ends-with": "error",
+    "unicorn/no-useless-spread": "error",
+    "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }],
+    "promise/always-return": "error",
     "no-unused-vars": [
       "error",
       {
@@ -23,6 +34,22 @@
       }
     ]
   },
+  "overrides": [
+    {
+      "files": ["tools/operator-scripts/**/*.ts"],
+      "rules": {
+        "no-await-in-loop": "off",
+        "no-underscore-dangle": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "vitest/require-mock-type-parameters": "off",
+        "unicorn/consistent-function-scoping": "off"
+      }
+    }
+  ],
   "ignorePatterns": [
     "**/env.d.ts",
     "**/dist/**",

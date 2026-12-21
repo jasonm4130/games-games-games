@@ -125,3 +125,31 @@ export type SpeakResult =
   | { ok: true; url: string; audio?: string }
   | { ok: true; audio: string; url?: string }
   | { ok: false; reason: string };
+
+/**
+ * Structural RPC contract between the browser SPA (`useAgent`) and the `RulesAgent` Durable
+ * Object. Keeping this in `shared/` lets `tsconfig.client.json` typecheck without pulling
+ * `@cloudflare/workers-types` or Node globals into the client bundle.
+ */
+export interface RulesAgentRpc {
+  readonly state: RulesAgentState;
+  selectGame(gameId: string): Promise<void>;
+  listGames(): Promise<GameSummary[]>;
+  speak(messageId: string): Promise<SpeakResult>;
+}
+
+export type StarterSource = "llm" | "hype" | "default";
+
+export interface StarterQuestionsResponse {
+  questions: string[];
+  source: StarterSource;
+  cached: boolean;
+  generatedAt: string;
+  expiresAt: string;
+}
+
+export const DEFAULT_STARTERS = [
+  "How many players can play?",
+  "How do you win?",
+  "What happens on your turn?",
+] as const;

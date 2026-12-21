@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { buildRulesSystemPrompt } from "./prompt";
 
 describe("buildRulesSystemPrompt", () => {

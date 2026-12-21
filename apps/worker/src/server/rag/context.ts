@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai";
+
 import type { RetrievedChunk } from "../../shared/types";
 
 /** Each user message's text (its text parts joined + trimmed), oldest→newest, skipping empties. */
@@ -52,7 +53,7 @@ export function reciprocalRankFusion(lists: string[][], k: number): string[] {
       if (!firstSeen.has(id)) firstSeen.set(id, seq++);
     });
   }
-  return [...scores.keys()].sort((a, b) => {
+  return [...scores.keys()].toSorted((a, b) => {
     const diff = (scores.get(b) ?? 0) - (scores.get(a) ?? 0);
     return diff !== 0 ? diff : firstSeen.get(a)! - firstSeen.get(b)!;
   });

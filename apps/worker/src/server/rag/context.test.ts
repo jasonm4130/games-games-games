@@ -1,17 +1,18 @@
 import type { UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
+
 import type { RetrievedChunk } from "../../shared/types";
 import { formatGrounding, reciprocalRankFusion, sanitizeFtsQuery, userTexts } from "./context";
 
 function userMsg(text: string): UIMessage {
-  return { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] } as UIMessage;
+  return { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] };
 }
 function assistantMsg(text: string): UIMessage {
   return {
     id: crypto.randomUUID(),
     role: "assistant",
     parts: [{ type: "text", text }],
-  } as UIMessage;
+  };
 }
 
 function passage(overrides: Partial<RetrievedChunk> = {}): RetrievedChunk {

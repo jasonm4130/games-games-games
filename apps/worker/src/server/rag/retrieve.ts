@@ -1,4 +1,5 @@
 import { eq, inArray, sql } from "drizzle-orm";
+
 import type { RetrievedChunk } from "../../shared/types";
 import { db } from "../db";
 import { chunks, documents, games } from "../db/schema";
@@ -277,16 +278,13 @@ export async function retrieveDetailed(
   if (reranker === "none") {
     passages = survivors.slice(0, RETRIEVAL_TOP_K);
   } else if (clefOnly) {
-    const { rankedIndices, decision } = await clefRerankAndGate(
-      env.AI as unknown as { run: (m: string, i: Record<string, unknown>) => Promise<unknown> },
-      {
-        model: clefOnly.model,
-        gameName,
-        query,
-        candidates: rerankTexts,
-        topK: RETRIEVAL_TOP_K,
-      },
-    );
+    const { rankedIndices, decision } = await clefRerankAndGate(env.AI, {
+      model: clefOnly.model,
+      gameName,
+      query,
+      candidates: rerankTexts,
+      topK: RETRIEVAL_TOP_K,
+    });
     clefDecision = decision;
     passages =
       clefOnly.gate && decision.answerable.option === "unanswerable"
@@ -299,15 +297,12 @@ export async function retrieveDetailed(
     passages = await runBgeRerank(env.AI, query, survivors, rerankTexts);
     const gateModel = clefSuffixForHybrid(reranker);
     if (gateModel && passages.length > 0) {
-      clefDecision = await clefScopeGate(
-        env.AI as unknown as { run: (m: string, i: Record<string, unknown>) => Promise<unknown> },
-        {
-          model: gateModel,
-          gameName,
-          query,
-          passages: passages.map((p) => p.chunk.text),
-        },
-      );
+      clefDecision = await clefScopeGate(env.AI, {
+        model: gateModel,
+        gameName,
+        query,
+        passages: passages.map((p) => p.chunk.text),
+      });
       if (clefDecision.answerable.option === "unanswerable") {
         passages = [];
       }

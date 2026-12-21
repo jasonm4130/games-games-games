@@ -1,4 +1,11 @@
 {
-  "extends": "agents/tsconfig",
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["@cloudflare/workers-types", "node", "vite/client"],
+    "preserveConstEnums": true,
+    "useDefineForClassFields": false
+  },
   "include": ["src", "env.d.ts"]
 }

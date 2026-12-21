@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+
 import {
   clefRerankAndGate,
   clefScopeGate,
@@ -59,13 +60,16 @@ describe("clefRerankAndGate", () => {
         },
       },
     }));
-    const out = await clefRerankAndGate({ run } as unknown as Ai, {
-      model: "clef-flash",
-      gameName: "Flip 7",
-      query: "What happens if I draw a duplicate?",
-      candidates: ["a", "b", "c", "d"],
-      topK: 3,
-    });
+    const out = await clefRerankAndGate(
+      { run },
+      {
+        model: "clef-flash",
+        gameName: "Flip 7",
+        query: "What happens if I draw a duplicate?",
+        candidates: ["a", "b", "c", "d"],
+        topK: 3,
+      },
+    );
     expect(run).toHaveBeenCalledWith(
       "@cf/cloudflare/clef-flash",
       expect.objectContaining({
@@ -78,28 +82,34 @@ describe("clefRerankAndGate", () => {
   });
 
   it("truncates long passages and handles empty candidate list", async () => {
-    const empty = await clefRerankAndGate({ run: vi.fn() } as unknown as Ai, {
-      model: "clef-2",
-      gameName: "The Mind",
-      query: "q",
-      candidates: [],
-    });
+    const empty = await clefRerankAndGate(
+      { run: vi.fn() },
+      {
+        model: "clef-2",
+        gameName: "The Mind",
+        query: "q",
+        candidates: [],
+      },
+    );
     expect(empty.rankedIndices).toEqual([]);
     expect(empty.decision.answerable.option).toBe("unanswerable");
 
     const run = vi.fn(async () => ({
       answers: { p0: { score: 2 }, answerable: { choice: "answerable", probabilities: {} } },
     }));
-    await clefRerankAndGate({ run } as unknown as Ai, {
-      model: "clef-2",
-      gameName: "The Mind",
-      query: "q",
-      candidates: ["x".repeat(2000)],
-    });
+    await clefRerankAndGate(
+      { run },
+      {
+        model: "clef-2",
+        gameName: "The Mind",
+        query: "q",
+        candidates: ["x".repeat(2000)],
+      },
+    );
     const payload = (
       run.mock.calls[0] as unknown as [string, { state: { passages: { text: string }[] } }]
     )[1];
-    expect(payload.state.passages[0].text.length).toBeLessThanOrEqual(900);
+    expect(payload.state.passages[0]?.text.length).toBeLessThanOrEqual(900);
   });
 });
 
@@ -111,13 +121,16 @@ describe("clefScopeGate", () => {
         needs_prior_context: { noul: 0.88 },
       },
     }));
-    const res = await clefScopeGate({ run } as unknown as Ai, {
-      model: "clef-flash",
-      gameName: "Catan",
-      query: "what about 2 players?",
-      passages: ["Catan is for 3-4 players."],
-      lastGroundedQuery: "How many players can play?",
-    });
+    const res = await clefScopeGate(
+      { run },
+      {
+        model: "clef-flash",
+        gameName: "Catan",
+        query: "what about 2 players?",
+        passages: ["Catan is for 3-4 players."],
+        lastGroundedQuery: "How many players can play?",
+      },
+    );
     expect(res.answerable.option).toBe("partial");
     expect(res.needsPriorContext).toBe(0.88);
     const call = (

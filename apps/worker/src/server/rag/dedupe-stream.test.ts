@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { dedupeStreamParts } from "./dedupe-stream";
 
 // Minimal structural stand-in for a LanguageModelV3StreamPart (only the fields the deduper reads).

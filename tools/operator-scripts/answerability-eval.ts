@@ -12,6 +12,7 @@ import { dirname } from "node:path";
 import { argv } from "node:process";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+
 import { parseChoiceAnswer } from "worker/rag/clef";
 import { parseCitationMarkers } from "worker/rag/eval-metrics";
 import {
@@ -21,6 +22,7 @@ import {
   RETRIEVAL_TOP_K,
   VALID_RERANKER_MODES,
 } from "worker/rag/models";
+
 import { fetchWithRetry } from "./lib/http";
 import {
   EVAL_USER_AGENT,
@@ -118,7 +120,7 @@ async function topPassages(
   if (ids.length === 0) return [];
   const scoreMap = await rerankScores(gameId, query, ids, auth);
   return [...scoreMap.entries()]
-    .sort((a, b) => b[1] - a[1])
+    .toSorted((a, b) => b[1] - a[1])
     .slice(0, RETRIEVAL_TOP_K)
     .map(([id]) => byId.get(id))
     .filter((t): t is string => typeof t === "string");
@@ -334,7 +336,7 @@ async function main(): Promise<void> {
       const p50 = percentile(times.get(model) ?? [], 50);
       return { model, ans, uns, balanced, p50 };
     })
-    .sort(
+    .toSorted(
       (a, b) =>
         (Number.isNaN(b.balanced) ? -1 : b.balanced) - (Number.isNaN(a.balanced) ? -1 : a.balanced),
     );

@@ -1,4 +1,5 @@
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
+
 import type { ChunkInput } from "../../shared/types";
 import {
   CHUNK_MAX_TOKENS,
@@ -69,11 +70,11 @@ export function parseMarkdownSections(markdown: string): MarkdownSection[] {
 
   for (const line of lines) {
     const m = ATX_HEADING.exec(line);
-    if (m) {
+    if (m?.[1] !== undefined && m[2] !== undefined) {
       flush();
       level = m[1].length;
       const title = m[2].trim();
-      while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+      while (stack.length > 0 && (stack.at(-1)?.level ?? 0) >= level) stack.pop();
       stack.push({ level, title });
       path = stack.map((s) => s.title).join(" > ");
     } else {
@@ -106,7 +107,14 @@ export async function chunkMarkdown(
   });
 
   const chunks: ChunkInput[] = [];
-  for (const section of parseMarkdownSections(markdown)) {
+  const parsedSections = parseMarkdownSections(markdown);
+  const splitBodies = await Promise.all(
+    parsedSections.map((section) => splitter.splitText(section.body)),
+  );
+  for (let sIdx = 0; sIdx < parsedSections.length; sIdx++) {
+    const section = parsedSections[sIdx];
+    const parts = splitBodies[sIdx];
+    if (!section || !parts) continue;
     const heading = section.headingPath;
     const emit = (text: string, isTable: boolean) => {
       // Skip near-empty chunks from Docling's spurious headings over page furniture / labels.
@@ -132,14 +140,16 @@ export async function chunkMarkdown(
       const carry: string[] = [];
       let carryTokens = 0;
       for (let i = buf.length - 1; i > 0 && carryTokens < overlapTokens; i--) {
-        carry.unshift(buf[i]);
-        carryTokens += countTokens(buf[i]);
+        const piece = buf[i];
+        if (piece === undefined) continue;
+        carry.unshift(piece);
+        carryTokens += countTokens(piece);
       }
       buf = carry;
       bufTokens = carryTokens;
     };
 
-    for (const part of await splitter.splitText(section.body)) {
+    for (const part of parts) {
       const piece = part.trim();
       if (!piece) continue;
       if (looksLikeTable(piece)) {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import { chunkMarkdown, parseMarkdownSections } from "./chunk";
 
 // Cheap, deterministic stand-in for the bge-m3 tokenizer (one token per whitespace word).
@@ -13,8 +14,8 @@ describe("parseMarkdownSections", () => {
   });
   it("keeps preamble before the first heading with a null path", () => {
     const secs = parseMarkdownSections("loose intro text\n## First\nbody");
-    expect(secs[0].headingPath).toBeNull();
-    expect(secs[0].body).toBe("loose intro text");
+    expect(secs[0]?.headingPath).toBeNull();
+    expect(secs[0]?.body).toBe("loose intro text");
   });
 });
 
@@ -31,6 +32,8 @@ describe("chunkMarkdown", () => {
   it("prefixes the heading path onto embedText and stores it, with null pages", async () => {
     const md = "## Setup\n### Money\nEach player starts with $1500.";
     const [chunk] = await chunkMarkdown(md, { countTokens, targetTokens: 50, maxTokens: 100 });
+    expect(chunk).toBeDefined();
+    if (!chunk) return;
     expect(chunk.headingPath).toBe("Setup > Money");
     expect(chunk.embedText.startsWith("Setup > Money")).toBe(true);
     expect(chunk.embedText).toContain(chunk.text);
@@ -45,6 +48,6 @@ describe("chunkMarkdown", () => {
     const chunks = await chunkMarkdown(md, { countTokens, targetTokens: 50, maxTokens: 100 });
     expect(chunks.some((c) => c.text.trim() === "back")).toBe(false);
     expect(chunks).toHaveLength(1);
-    expect(chunks[0].headingPath).toBe("Setup");
+    expect(chunks[0]?.headingPath).toBe("Setup");
   });
 });

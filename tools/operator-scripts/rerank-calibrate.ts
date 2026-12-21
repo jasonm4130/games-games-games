@@ -28,7 +28,9 @@ import { readFile } from "node:fs/promises";
 import { argv } from "node:process";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+
 import { RERANK_MIN_SCORE, RERANK_MODEL } from "worker/rag/models";
+
 import { fetchWithRetry } from "./lib/http";
 import {
   d1Select,
@@ -74,7 +76,7 @@ interface RetrieveResult {
 /** Nearest-rank percentile of a numeric sample (p in [0,1]); NaN on empty so callers can show "—". */
 export function percentile(values: number[], p: number): number {
   if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.toSorted((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
   return sorted[idx] as number;
 }
