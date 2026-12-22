@@ -239,6 +239,7 @@ export default function App() {
               speaking={speaking}
               thinking={inChat && isStreaming}
               amplitude={voice.amplitude}
+              mouth={voice.mouth}
               voicePeak={voice.voicePeak}
               hasLiveAudio={voice.hasLiveAudio}
               compactMobile={inChat}

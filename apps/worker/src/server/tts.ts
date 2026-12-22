@@ -3,6 +3,11 @@
 // @callable over the authenticated agent WebSocket, which mints a short-lived HMAC-signed token
 // for `GET /api/tts/stream?token=...` (progressive HTTP streaming + R2 caching). See ADR 0006.
 
+import { Buffer } from "node:buffer";
+
+import type { SpeechTimings } from "../shared/types";
+import { createJsonObjectSplitter, createTimingsMerger } from "./ttsAlignment";
+
 export const TTS_VOICE_ID = "wXvR48IpOq9HACltTmt7";
 export const TTS_MODEL_ID = "eleven_flash_v2_5"; // ~75ms model TTFB & 0.5 credits/char vs multilingual_v2
 export const TTS_OUTPUT_FORMAT = "mp3_44100_64"; // 2x smaller than 128kbps with clear speech fidelity
@@ -124,15 +129,64 @@ export async function verifySpeakToken(
   }
 }
 
-/** Stream MP3 bytes from ElevenLabs Flash v2.5 `/stream`. Throws on API error or empty body. */
-export async function streamSpeech(env: Env, text: string): Promise<ReadableStream<Uint8Array>> {
-  const url = `https://api.elevenlabs.io/v1/text-to-speech/${TTS_VOICE_ID}/stream?output_format=${TTS_OUTPUT_FORMAT}`;
+export interface SpeechStream {
+  /** MP3 bytes, passed on as each upstream chunk arrives. */
+  audio: ReadableStream<Uint8Array>;
+  /** Character timings; complete once `audio` has been read to the end. */
+  timings: () => SpeechTimings;
+}
+
+/** R2 key of the timing sidecar stored beside an MP3. */
+export function ttsTimingsKey(cacheKey: string): string {
+  return cacheKey.replace(/\.mp3$/, ".json");
+}
+
+/** Turns the upstream JSON-object stream into MP3 bytes, collecting timings on the way. */
+function decodeTimestampedStream(body: ReadableStream<Uint8Array>): SpeechStream {
+  const splitter = createJsonObjectSplitter();
+  const merger = createTimingsMerger();
+  const decoder = new TextDecoder();
+  let audioBytes = 0;
+
+  const audio = body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(bytes, controller) {
+        for (const chunk of splitter.push(decoder.decode(bytes, { stream: true }))) {
+          if (chunk.error || chunk.detail) {
+            throw new Error(`ElevenLabs TTS stream error: ${JSON.stringify(chunk).slice(0, 200)}`);
+          }
+          merger.add(chunk);
+          if (typeof chunk.audio_base64 !== "string" || !chunk.audio_base64) continue;
+          // Native decode: a byte loop over a long ruling costs three times the CPU.
+          const mp3 = new Uint8Array(Buffer.from(chunk.audio_base64, "base64"));
+          audioBytes += mp3.length;
+          controller.enqueue(mp3);
+        }
+      },
+      // Erroring here keeps a cut-off or unreadable response out of the cache.
+      flush() {
+        if (splitter.unfinished() || audioBytes === 0) {
+          throw new Error("ElevenLabs TTS stream ended without complete audio");
+        }
+      },
+    }),
+  );
+
+  return { audio, timings: merger.result };
+}
+
+/**
+ * Stream speech from ElevenLabs Flash v2.5 `/stream/with-timestamps`. Throws on API error or empty
+ * body.
+ */
+export async function streamSpeech(env: Env, text: string): Promise<SpeechStream> {
+  const url = `https://api.elevenlabs.io/v1/text-to-speech/${TTS_VOICE_ID}/stream/with-timestamps?output_format=${TTS_OUTPUT_FORMAT}`;
   const upstream = await fetch(url, {
     method: "POST",
     headers: {
       "xi-api-key": env.ELEVENLABS_API_KEY,
       "content-type": "application/json",
-      accept: "audio/mpeg",
+      accept: "application/json",
     },
     body: JSON.stringify({
       text,
@@ -148,11 +202,11 @@ export async function streamSpeech(env: Env, text: string): Promise<ReadableStre
   if (!upstream.body) {
     throw new Error("ElevenLabs TTS returned an empty body");
   }
-  return upstream.body;
+  return decodeTimestampedStream(upstream.body);
 }
 
 /** Synthesise speech for `text` and return the MP3 as a base64 string. Throws on API error. */
 export async function synthesizeSpeech(env: Env, text: string): Promise<string> {
-  const stream = await streamSpeech(env, text);
-  return toBase64(await new Response(stream).arrayBuffer());
+  const { audio } = await streamSpeech(env, text);
+  return toBase64(await new Response(audio).arrayBuffer());
 }

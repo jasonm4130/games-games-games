@@ -3,12 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GENERATION_MODEL } from "./rag/models";
 import {
   signSpeakToken,
+  streamSpeech,
   synthesizeSpeech,
   TTS_MODEL_ID,
   TTS_OUTPUT_FORMAT,
   ttsCacheKey,
+  ttsTimingsKey,
   verifySpeakToken,
 } from "./tts";
+import { createJsonObjectSplitter, createTimingsMerger } from "./ttsAlignment";
 
 // agent.ts uses TC39 Stage 3 decorators (@callable()), which the workerd V8 in the
 // vitest-pool-workers miniflare environment does not support natively. The @cloudflare/vite-plugin
@@ -36,6 +39,15 @@ vi.mock("workers-ai-provider", () => ({ createWorkersAI: () => (model: string) =
 
 import app from "./index";
 
+const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+
+/** A fake `/stream/with-timestamps` body: one JSON object per line. */
+function upstreamBody(...chunks: object[]): string {
+  return chunks.map((c) => JSON.stringify(c)).join("\n");
+}
+
+const audioBody = (bytes: Uint8Array) => upstreamBody({ audio_base64: b64(bytes) });
+
 function fakeEnv(overrides: Partial<Env> = {}): Env {
   return {
     ELEVENLABS_API_KEY: "test-key",
@@ -52,18 +64,20 @@ describe("synthesizeSpeech", () => {
   it("returns the MP3 as base64 for valid text", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 })),
+      vi.fn(async () => new Response(audioBody(new Uint8Array([1, 2, 3])), { status: 200 })),
     );
-    const b64 = await synthesizeSpeech(fakeEnv(), "Each player starts with $1500.");
-    expect(b64).toBe(btoa(String.fromCharCode(1, 2, 3)));
+    const out = await synthesizeSpeech(fakeEnv(), "Each player starts with $1500.");
+    expect(out).toBe(btoa(String.fromCharCode(1, 2, 3)));
   });
 
   it("sends the text + voice id + flash model + 64kbps stream endpoint to ElevenLabs", async () => {
-    const fetchMock = vi.fn(async () => new Response(new Uint8Array([1]), { status: 200 }));
+    const fetchMock = vi.fn(
+      async () => new Response(audioBody(new Uint8Array([1])), { status: 200 }),
+    );
     vi.stubGlobal("fetch", fetchMock);
     await synthesizeSpeech(fakeEnv(), "hello");
     const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(call[0]).toContain("wXvR48IpOq9HACltTmt7/stream");
+    expect(call[0]).toContain("wXvR48IpOq9HACltTmt7/stream/with-timestamps");
     expect(call[0]).toContain(`output_format=${TTS_OUTPUT_FORMAT}`);
     expect(TTS_MODEL_ID).toBe("eleven_flash_v2_5");
     expect(call[1].headers).toMatchObject({ "xi-api-key": "test-key" });
@@ -110,7 +124,9 @@ describe("GET /api/tts/stream (signed token)", () => {
   function streamEnv(opts: {
     text?: string | null;
     cached?: Uint8Array<ArrayBuffer> | null;
-    put?: (key: string, value: ArrayBuffer) => Promise<void>;
+    put?: (key: string, value: ArrayBuffer | string) => Promise<void>;
+    /** The MP3 another request stored while this one was generating. */
+    storedMeanwhile?: boolean;
   }) {
     const getSpeakableText = vi.fn(async () => opts.text ?? null);
     const put = vi.fn(opts.put ?? (async () => {}));
@@ -127,7 +143,7 @@ describe("GET /api/tts/stream (signed token)", () => {
         idFromName: vi.fn((name: string) => name),
         get: vi.fn(() => ({ getSpeakableText })),
       },
-      RULEBOOKS: { get, put },
+      RULEBOOKS: { get, put, head: async () => (opts.storedMeanwhile ? { size: 1 } : null) },
     } as unknown as Partial<Env>);
     return { env, getSpeakableText, get, put };
   }
@@ -165,16 +181,14 @@ describe("GET /api/tts/stream (signed token)", () => {
 
   it("streams MISSes from ElevenLabs and writes the MP3 into R2 cache", async () => {
     const bytes = new Uint8Array([1, 2, 3, 4, 5]);
-    const fetchMock = vi.fn(async () => new Response(bytes, { status: 200 }));
+    const fetchMock = vi.fn(async () => new Response(audioBody(bytes), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    let storedKey = "";
-    let storedLen = 0;
-    const { env, put } = streamEnv({
+    const stored: [string, ArrayBuffer | string][] = [];
+    const { env } = streamEnv({
       text: "Draw two cards.",
       cached: null,
-      put: async (key, buf) => {
-        storedKey = key;
-        storedLen = buf.byteLength;
+      put: async (key, value) => {
+        stored.push([key, value]);
       },
     });
     const exp = Math.floor(Date.now() / 1000) + 60;
@@ -185,9 +199,165 @@ describe("GET /api/tts/stream (signed token)", () => {
     expect(res.headers.get("x-tts-cache")).toBe("MISS");
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
     await new Promise((r) => setTimeout(r, 10));
-    expect(put).toHaveBeenCalledOnce();
-    expect(storedKey).toBe(await ttsCacheKey("Draw two cards."));
-    expect(storedLen).toBe(5);
+    const key = await ttsCacheKey("Draw two cards.");
+    // The sidecar goes first; this upstream sent no alignment, so it is empty.
+    expect(stored.map(([k]) => k)).toEqual([ttsTimingsKey(key), key]);
+    expect(stored[0]?.[1]).toBe(JSON.stringify({ chars: [], startsMs: [], endsMs: [] }));
+    expect(stored[1]?.[1]).toHaveProperty("byteLength", 5);
+  });
+
+  it("leaves the pair another request stored first alone", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(audioBody(bytes))),
+    );
+    const { env, put } = streamEnv({ text: "Pass.", cached: null, storedMeanwhile: true });
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const token = await signSpeakToken("test-key", { s: "s1", m: "m3", exp });
+
+    const res = await app.request(`/api/tts/stream?token=${encodeURIComponent(token)}`, {}, env);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(put).not.toHaveBeenCalled();
+  });
+});
+
+// ── Timestamped upstream parsing and merging ─────────────────────────────────────────────────────
+
+const align = (text: string, starts: number[]) => ({
+  characters: Array.from(text),
+  character_start_times_seconds: starts,
+  character_end_times_seconds: starts.map((s) => s + 0.1),
+});
+
+describe("timestamped stream parsing", () => {
+  const chunks = [
+    { audio_base64: "AQID", alignment: align('a}"', [0, 0.1, 0.2]) },
+    { audio_base64: "BAU=", alignment: null, note: "\\{é" },
+  ];
+
+  it("reassembles objects cut at every position", () => {
+    const body = upstreamBody(...chunks);
+    for (let cut = 0; cut <= body.length; cut++) {
+      const splitter = createJsonObjectSplitter();
+      const out = [...splitter.push(body.slice(0, cut)), ...splitter.push(body.slice(cut))];
+      expect(out).toEqual(chunks);
+      expect(splitter.unfinished()).toBe(false);
+    }
+  });
+
+  it("passes audio on from a body delivered one byte at a time, before the body ends", async () => {
+    const bytes = new TextEncoder().encode(upstreamBody(...chunks));
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent < bytes.length) controller.enqueue(bytes.slice(sent, ++sent));
+        else controller.close();
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body)),
+    );
+    const { audio, timings } = await streamSpeech(fakeEnv(), "hi");
+    const reader = audio.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1, 2, 3]));
+    expect(sent).toBeLessThan(bytes.length);
+    expect((await reader.read()).value).toEqual(new Uint8Array([4, 5]));
+    expect((await reader.read()).done).toBe(true);
+    expect(timings().chars).toEqual(["a", "}", '"']);
+  });
+
+  it.each([
+    ["a truncated object", `${audioBody(new Uint8Array([1]))}\n{"audio_base64":"AQ`],
+    ["no audio", "not json"],
+    ["an error object", upstreamBody({ detail: "quota" })],
+  ])("errors the audio stream on %s", async (_name, body) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body)),
+    );
+    const { audio } = await streamSpeech(fakeEnv(), "hi");
+    await expect(new Response(audio).arrayBuffer()).rejects.toThrow(/ElevenLabs/);
+  });
+});
+
+describe("merging chunk alignments", () => {
+  it("joins times that run on from chunk to chunk, skipping chunks without any", () => {
+    const merger = createTimingsMerger();
+    merger.add({ alignment: align("ab", [0, 0.5]) });
+    merger.add({ alignment: null });
+    merger.add({ alignment: align("cd", [1, 1.5]) });
+    expect(merger.result().startsMs).toEqual([0, 500, 1000, 1500]);
+  });
+
+  it("prefers normalized_alignment and falls back to alignment", () => {
+    const merger = createTimingsMerger();
+    merger.add({
+      alignment: align("3", [0]),
+      normalized_alignment: align("three", [0, 0, 0, 0, 0]),
+    });
+    merger.add({ alignment: align("!", [0.4]), normalized_alignment: null });
+    expect(merger.result().chars.join("")).toBe("three!");
+  });
+});
+
+describe("GET /api/tts/timings", () => {
+  const timings = { chars: ["h", "i"], startsMs: [0, 90], endsMs: [90, 200] };
+
+  async function get(
+    opts: { sidecar?: object; mp3?: boolean; text?: string | null },
+    token?: string,
+  ) {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const env = fakeEnv({
+      RulesAgent: {
+        idFromName: (name: string) => name,
+        get: () => ({ getSpeakableText: async () => (opts.text === undefined ? "hi" : opts.text) }),
+      },
+      RULEBOOKS: {
+        head: async () => (opts.mp3 ? { size: 1 } : null),
+        get: async (key: string) =>
+          opts.sidecar && key.endsWith(".json") ? new Response(JSON.stringify(opts.sidecar)) : null,
+      },
+    } as unknown as Partial<Env>);
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const t = token ?? (await signSpeakToken("test-key", { s: "s1", m: "m1", exp }));
+    const res = await app.request(`/api/tts/timings?token=${encodeURIComponent(t)}`, {}, env);
+    expect(fetchMock).not.toHaveBeenCalled();
+    return res;
+  }
+
+  it("returns the sidecar when ready", async () => {
+    const res = await get({ sidecar: timings, mp3: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ready", ...timings });
+  });
+
+  it.each([
+    ["neither object exists", {}],
+    ["only a sidecar exists", { sidecar: timings }],
+  ])("says pending while %s", async (_name, opts) => {
+    const res = await get(opts);
+    expect(res.status).toBe(202);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ status: "pending" });
+  });
+
+  it.each([
+    ["an mp3 cached without timings", { mp3: true }],
+    ["an empty sidecar", { mp3: true, sidecar: { chars: [], startsMs: [], endsMs: [] } }],
+  ])("says none for %s", async (_name, opts) => {
+    const res = await get(opts);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "none" });
+  });
+
+  it("401s a bad token and 404s an unknown message", async () => {
+    expect((await get({}, "bad.sig")).status).toBe(401);
+    expect((await get({ text: null })).status).toBe(404);
   });
 });
 

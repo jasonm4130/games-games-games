@@ -8,18 +8,23 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 
 import { cn } from "./cn";
-import { applyGoblinVertexRig, GOBLIN_LANDMARKS, type GoblinRigHandle } from "./goblin3dRig";
+import { applyGoblinRig, type GoblinRigHandle } from "./goblin3dRig";
 import { createParlourDiorama, createParlourEnvironment } from "./goblin3dScene";
+import { createGoblinPerformer, restPose } from "./goblinPerformance";
+import type { MouthShape } from "./goblinSpeech";
 import type { GoblinFrameId, GoblinState } from "./useGoblinAnimation";
 
-const MODEL_URL = "/art/goblin-3d.glb";
+const MODEL_URL = "/art/goblin-3d-v2.glb";
 const POKE_RECOIL_MS = 650;
 const DRAG_THRESHOLD_PX = 6;
 const MAX_ORBIT_YAW_RAD = 0.55;
 const MAX_ORBIT_PITCH_RAD = 0.22;
-const BASE_CAMERA_RADIUS = 3.42;
+const BASE_CAMERA_RADIUS = 3.2;
 const BASE_CAMERA_PITCH = 0.115;
 const CAMERA_LOOK_TARGET = new THREE.Vector3(0, -0.14, -0.02);
+// While he speaks the camera eases in towards his face so the lips and eyes can be read.
+const SPEAKING_CAMERA_RADIUS = 2.55;
+const SPEAKING_LOOK_LIFT = 0.17;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -103,6 +108,7 @@ export interface Goblin3DCanvasProps {
   pointerX: MotionValue<number>;
   pointerY: MotionValue<number>;
   amplitude?: MotionValue<number>;
+  mouth?: MotionValue<MouthShape | null>;
   pokeBurstKey: number;
   dragSuppressClickRef?: RefObject<boolean>;
 }
@@ -121,6 +127,7 @@ export function Goblin3DCanvas({
   pointerX,
   pointerY,
   amplitude,
+  mouth,
   pokeBurstKey,
   dragSuppressClickRef,
 }: Goblin3DCanvasProps) {
@@ -135,6 +142,7 @@ export function Goblin3DCanvas({
   const pointerXRef = useRef(pointerX);
   const pointerYRef = useRef(pointerY);
   const amplitudeRef = useRef(amplitude);
+  const mouthRef = useRef(mouth);
   const dragSuppressRef = useRef(dragSuppressClickRef);
   const interactedRef = useRef(false);
   const pokeBurstKeyRef = useRef(pokeBurstKey);
@@ -169,7 +177,8 @@ export function Goblin3DCanvas({
 
   useEffect(() => {
     amplitudeRef.current = amplitude;
-  }, [amplitude]);
+    mouthRef.current = mouth;
+  }, [amplitude, mouth]);
 
   useEffect(() => {
     dragSuppressRef.current = dragSuppressClickRef;
@@ -278,11 +287,9 @@ export function Goblin3DCanvas({
     let smoothAmp = 0;
     let smoothThinking = 0;
     let smoothSpeaking = 0;
-    let smoothBlinkL = 0;
-    let smoothBlinkR = 0;
-    let smoothJaw = 0;
-    let smoothEar = 0;
-    let smoothSmile = 0;
+    let cameraFocus = 0;
+    const lookTarget = new THREE.Vector3();
+    const perform = createGoblinPerformer();
 
     // 2nd-order spring pendulum for cap tail & bell
     let hatX = 0;
@@ -312,15 +319,10 @@ export function Goblin3DCanvas({
       const targetPy = staticMode ? 0 : clamp(pointerYRef.current.get(), -1, 1);
       const targetAmp = staticMode ? 0 : clamp(amplitudeRef.current?.get() ?? 0, 0, 1);
       const currState = stateRef.current;
-      const currFrame = activeFrameRef.current;
       const targetThinking = currState === "thinking" ? 1 : 0;
       const targetSpeaking = currState === "speaking" ? 1 : 0;
 
-      const targetBlinkL = !staticMode && (currFrame === "blink" || currFrame === "wink") ? 1 : 0;
-      const targetBlinkR = !staticMode && currFrame === "blink" ? 1 : 0;
-
       let pokeImpulse = 0;
-      let pokeTwist = 0;
       if (!staticMode && pokeStartRef.current !== null) {
         const age = nowMs - pokeStartRef.current;
         if (age >= POKE_RECOIL_MS) {
@@ -329,7 +331,6 @@ export function Goblin3DCanvas({
           const t = age / POKE_RECOIL_MS;
           const decay = (1 - t) * (1 - t);
           pokeImpulse = Math.sin(t * Math.PI * 3.0) * decay;
-          pokeTwist = Math.sin(t * Math.PI * 4.0) * decay * 0.22;
         }
       }
 
@@ -339,11 +340,7 @@ export function Goblin3DCanvas({
         smoothAmp = 0;
         smoothThinking = targetThinking;
         smoothSpeaking = targetSpeaking;
-        smoothBlinkL = 0;
-        smoothBlinkR = 0;
-        smoothJaw = 0;
-        smoothEar = 0;
-        smoothSmile = 0;
+        cameraFocus = 0;
         hatX = 0;
         hatY = 0;
         hatVx = 0;
@@ -363,32 +360,7 @@ export function Goblin3DCanvas({
         const stateDamp = 1 - Math.exp(-dt * 5.6);
         smoothThinking += (targetThinking - smoothThinking) * stateDamp;
         smoothSpeaking += (targetSpeaking - smoothSpeaking) * stateDamp;
-
-        const blinkRateL = targetBlinkL > smoothBlinkL ? 32 : 20;
-        const blinkRateR = targetBlinkR > smoothBlinkR ? 32 : 20;
-        smoothBlinkL += (targetBlinkL - smoothBlinkL) * (1 - Math.exp(-dt * blinkRateL));
-        smoothBlinkR += (targetBlinkR - smoothBlinkR) * (1 - Math.exp(-dt * blinkRateR));
-
-        const fallbackJaw =
-          currState === "speaking" ? (currFrame === "speaking-2" ? 0.58 : 0.16) : 0;
-        const targetJaw =
-          currState === "speaking"
-            ? Math.max(smoothAmp * 1.15, fallbackJaw * (smoothAmp < 0.04 ? 1 : 0.45))
-            : Math.abs(pokeImpulse) * 0.25;
-        const jawRate = targetJaw > smoothJaw ? 24 : 13;
-        smoothJaw += (clamp(targetJaw, 0, 1) - smoothJaw) * (1 - Math.exp(-dt * jawRate));
-
-        const idleTwitch =
-          Math.sin(elapsedSec * 0.85) > 0.94 ? Math.sin(elapsedSec * 14.0) * 0.45 : 0;
-        const targetEar =
-          idleTwitch +
-          smoothThinking * 0.28 +
-          smoothSpeaking * (0.14 + smoothAmp * 0.35) +
-          pokeImpulse * 0.7;
-        smoothEar += (clamp(targetEar, -1, 1) - smoothEar) * (1 - Math.exp(-dt * 12));
-
-        const targetSmile = currFrame === "wink" ? 1 : Math.abs(pokeImpulse) * 0.85;
-        smoothSmile += (targetSmile - smoothSmile) * (1 - Math.exp(-dt * 14));
+        cameraFocus += (smoothSpeaking - cameraFocus) * (1 - Math.exp(-dt * 1.7));
 
         const orbitDamp = dragActive ? 1 - Math.exp(-dt * 14) : 1 - Math.exp(-dt * 4.5);
         if (!dragActive) {
@@ -399,31 +371,19 @@ export function Goblin3DCanvas({
         orbitPitch += (targetOrbitPitch - orbitPitch) * orbitDamp;
       }
 
-      // Subtle periodic curious micro-glances toward rulebook / dice when pointer rests near center
-      let glanceYaw = 0;
-      let glancePitch = 0;
-      if (!staticMode && !dragActive && currState === "idle" && Math.hypot(currPx, currPy) < 0.22) {
-        const cycle = elapsedSec % 9.2;
-        if (cycle > 4.6 && cycle < 6.4) {
-          const w = Math.sin(((cycle - 4.6) / 1.8) * Math.PI);
-          const dir = Math.floor(elapsedSec / 9.2) % 2 === 0 ? -1 : 1;
-          glanceYaw = dir * 0.16 * w;
-          glancePitch = 0.085 * w;
-        }
-      }
-
-      // Independent neck/head rotation while shoulders stay anchored on the pedestal
-      const speakNod = staticMode
-        ? 0
-        : smoothSpeaking * Math.sin(elapsedSec * 7.4) * (0.03 + smoothAmp * 0.065);
-      const thinkTilt = smoothThinking * 0.13;
-      const headPitch = currPy * 0.2 + glancePitch + speakNod + smoothThinking * 0.09;
-      const headYaw =
-        currPx * 0.36 +
-        glanceYaw +
-        pokeTwist +
-        (staticMode ? 0 : Math.sin(elapsedSec * 0.52) * 0.03);
-      const headRoll = -thinkTilt + pokeImpulse * 0.08 + currPx * -0.05;
+      const pose = staticMode
+        ? restPose(currState)
+        : perform({
+            dt,
+            state: currState,
+            winking: activeFrameRef.current === "wink",
+            mouth: mouthRef.current?.get() ?? null,
+            amplitude: targetAmp,
+            pointerX: currPx,
+            pointerY: currPy,
+            pokeImpulse,
+          });
+      const { headPitch, headYaw } = pose;
 
       // Feed head angular velocity into the 2nd-order cap-tail spring pendulum
       if (!staticMode) {
@@ -448,15 +408,9 @@ export function Goblin3DCanvas({
 
       if (rigHandle) {
         const u = rigHandle.uniforms;
-        u.uHeadRot.value.set(headPitch, headYaw, headRoll);
         u.uBreath.value = staticMode ? 0 : Math.sin(elapsedSec * 1.35) * 0.5 + 0.5;
-        u.uJawOpen.value = smoothJaw;
-        u.uBlinkL.value = smoothBlinkL;
-        u.uBlinkR.value = smoothBlinkR;
-        u.uEarLift.value = smoothEar;
-        u.uPokeSmile.value = smoothSmile;
         u.uHatSway.value.set(hatX, hatY);
-        u.uCursorDirWorld.value.set(currPx * 0.72, -currPy * 0.45 + 0.22, 0.88).normalize();
+        rigHandle.applyPose(pose);
       }
 
       bustGroup.position.set(0, 0, -Math.abs(pokeImpulse) * 0.02);
@@ -464,12 +418,15 @@ export function Goblin3DCanvas({
 
       const camYaw = orbitYaw + currPx * 0.08;
       const camPitch = clamp(BASE_CAMERA_PITCH + orbitPitch - currPy * 0.04, -0.05, 0.34);
+      const radius = THREE.MathUtils.lerp(BASE_CAMERA_RADIUS, SPEAKING_CAMERA_RADIUS, cameraFocus);
+      lookTarget.copy(CAMERA_LOOK_TARGET);
+      lookTarget.y += SPEAKING_LOOK_LIFT * cameraFocus;
       camera.position.set(
-        Math.sin(camYaw) * Math.cos(camPitch) * BASE_CAMERA_RADIUS,
-        CAMERA_LOOK_TARGET.y + Math.sin(camPitch) * BASE_CAMERA_RADIUS,
-        CAMERA_LOOK_TARGET.z + Math.cos(camYaw) * Math.cos(camPitch) * BASE_CAMERA_RADIUS,
+        Math.sin(camYaw) * Math.cos(camPitch) * radius,
+        lookTarget.y + Math.sin(camPitch) * radius,
+        lookTarget.z + Math.cos(camYaw) * Math.cos(camPitch) * radius,
       );
-      camera.lookAt(CAMERA_LOOK_TARGET);
+      camera.lookAt(lookTarget);
 
       diorama.update({
         dt,
@@ -486,7 +443,7 @@ export function Goblin3DCanvas({
       });
 
       if (bloomPass) {
-        bloomPass.strength = lampFxRef.current ? 0.16 + smoothThinking * 0.08 : 0.06;
+        bloomPass.strength = lampFxRef.current ? 0.1 + smoothThinking * 0.03 : 0.05;
       }
 
       if (composer) {
@@ -656,9 +613,9 @@ export function Goblin3DCanvas({
           return;
         }
         const root = gltf.scene;
-        rigHandle = applyGoblinVertexRig(root, GOBLIN_LANDMARKS);
+        rigHandle = applyGoblinRig(root);
 
-        const box = new THREE.Box3().setFromObject(root);
+        const box = rigHandle.bounds;
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
         box.getSize(size);

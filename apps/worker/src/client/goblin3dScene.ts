@@ -1508,7 +1508,7 @@ export function createParlourDiorama(): ParlourDioramaHandle {
   wallSconceLight.position.set(0.0, 0.72, -1.28);
   group.add(wallSconceLight);
 
-  const cursorKey = new THREE.PointLight("#ffd88f", 2.1, 7.5, 1.65);
+  const cursorKey = new THREE.PointLight("#ffe9c8", 2.5, 7.5, 1.65);
   cursorKey.position.set(0.3, 0.5, 2.3);
   group.add(cursorKey);
 
@@ -1556,8 +1556,8 @@ export function createParlourDiorama(): ParlourDioramaHandle {
         ? 0.92
         : 0.92 + 0.05 * Math.sin(elapsedSec * 1.6) + 0.03 * Math.sin(elapsedSec * 3.85 + 0.9)
       : 0.58;
-    lampSpot.intensity = 14.0 * flicker + Math.abs(pokeImpulse) * 3.4;
-    lampGlow.intensity = 1.7 * flicker;
+    lampSpot.intensity = 6.2 * flicker + Math.abs(pokeImpulse) * 3.4;
+    lampGlow.intensity = 0.75 * flicker;
     wallSconceLight.intensity = lampFx ? 2.6 * (0.94 + 0.06 * flicker) : 1.5;
     emeraldOuterMat.emissiveIntensity = 0.58 * flicker;
     milkGlassInnerMat.emissiveIntensity = lampFx ? 1.35 * flicker : 0.65;
@@ -1569,13 +1569,13 @@ export function createParlourDiorama(): ParlourDioramaHandle {
 
     // Cursor tracking amber key light
     cursorKey.position.set(pointerX * 1.55, -pointerY * 0.95 + 0.38, 2.25);
-    cursorKey.intensity = lampFx ? 2.1 : 1.1;
+    cursorKey.intensity = lampFx ? 2.5 : 1.5;
 
     // Speaking rim glow + thinking tome uplight
     rimLight.intensity = 1.25 + smoothSpeaking * (0.45 + smoothAmp * 1.45);
     const tomePulse = staticMode ? 0 : Math.sin(elapsedSec * 2.8) * 0.25;
-    const tomeEmissive = 0.06 + smoothThinking * (0.72 + tomePulse * 0.25);
-    tomeBounce.intensity = 0.12 + smoothThinking * (2.6 + tomePulse);
+    const tomeEmissive = 0.06 + smoothThinking * (0.26 + tomePulse * 0.2);
+    tomeBounce.intensity = 0.12 + smoothThinking * (0.75 + tomePulse * 0.4);
     leftPageMat.emissiveIntensity = tomeEmissive;
     rightPageMat.emissiveIntensity = tomeEmissive;
     turnPageMat.emissiveIntensity = tomeEmissive + 0.02;
