@@ -65,7 +65,12 @@ function disposeObjectTree(root: THREE.Object3D): void {
   });
 }
 
-const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+/** Resolves on the next frame, or at once in a background tab, where frames never come. */
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    if (document.hidden) setTimeout(resolve, 0);
+    else requestAnimationFrame(() => resolve());
+  });
 
 /**
  * Gets the graphics chip ready before the canvas is shown. A first draw compiles every shader and
@@ -77,15 +82,15 @@ async function warmUp(
   scene: THREE.Scene,
   camera: THREE.Camera,
   target: THREE.WebGLRenderTarget | null,
-  passes: object[],
+  bloom: UnrealBloomPass | null,
   draw: () => void,
   cancelled: () => boolean,
 ): Promise<void> {
-  // The bloom and output passes keep their shaders to themselves; borrow them on stand-in meshes.
+  // The bloom pass keeps its shaders to itself; borrow them on stand-in meshes.
   const effects = new THREE.Scene();
   // Their own quad has no normals, and having them would make a different shader.
   const quad = new THREE.PlaneGeometry().deleteAttribute("normal");
-  for (const value of passes.flatMap((pass) => Object.values(pass)).flat()) {
+  for (const value of Object.values(bloom ?? {}).flat()) {
     if (value instanceof THREE.Material) {
       effects.add(new THREE.Mesh(quad, value));
     }
@@ -706,22 +711,18 @@ export function Goblin3DCanvas({
         bustGroup.add(root);
         modelRoot = root;
         const show = () => {
-          if (disposed) return;
+          // A lost context already shows the fallback picture; leave it up.
+          if (disposed || renderer.getContext().isContextLost()) return;
           modelLoaded = true;
           setStatus("ready");
           renderScene(performance.now(), reducedMotionRef.current);
           startLoopIfActive();
         };
         // If warming up fails, the first render does the same work, only less smoothly.
-        warmUp(
-          renderer,
-          scene,
-          camera,
-          composerRT,
-          composer?.passes ?? [],
-          drawFrame,
-          () => disposed,
-        ).then(show, show);
+        warmUp(renderer, scene, camera, composerRT, bloomPass, drawFrame, () => disposed).then(
+          show,
+          show,
+        );
       },
       undefined,
       () => {

@@ -14,7 +14,7 @@ import type {
 import { Catalogue } from "./Catalogue";
 import { Chat } from "./Chat";
 import { setFoleyEnabled } from "./foley";
-import { type GoblinMode, initialGoblinMode } from "./goblinMode";
+import { chosenGoblinMode, type GoblinMode, initialGoblinMode } from "./goblinMode";
 import { Parlour } from "./Parlour";
 import { useGoblinVoice } from "./useGoblinVoice";
 
@@ -130,7 +130,8 @@ export default function App() {
       stopVoice();
       setCiteState((curr) => (curr ? { ...curr, open: false } : null));
       setSearchFocusTick(0);
-      setGoblinMode(initialGoblinMode());
+      // Keep the portrait on entries without a choice: guessing again could swap it mid-visit.
+      setGoblinMode((current) => chosenGoblinMode() ?? current);
       setRoute(readRouteFromLocation());
     };
     window.addEventListener("popstate", onPopState);

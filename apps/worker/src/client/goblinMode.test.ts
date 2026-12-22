@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { initialGoblinMode } from "./goblinMode";
+import { chosenGoblinMode, initialGoblinMode } from "./goblinMode";
 
 function browser(opts: { search?: string; touch?: boolean; connection?: object }): Window {
   return {
@@ -9,6 +9,14 @@ function browser(opts: { search?: string; touch?: boolean; connection?: object }
     matchMedia: () => ({ matches: opts.touch ?? false }),
   } as unknown as Window;
 }
+
+describe("chosenGoblinMode", () => {
+  it("reads only a deliberate choice, never the device or network", () => {
+    expect(chosenGoblinMode(browser({ search: "?goblin=3d", touch: true }))).toBe("3d");
+    expect(chosenGoblinMode(browser({ touch: true }))).toBeNull();
+    expect(chosenGoblinMode(browser({ search: "?goblin=4d" }))).toBeNull();
+  });
+});
 
 describe("initialGoblinMode", () => {
   it.each([

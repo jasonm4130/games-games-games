@@ -7,14 +7,20 @@ interface NetworkInformation {
   type?: string;
 }
 
+/** The portrait named by `?goblin=`, which the header switch writes, or null when nobody has chosen. */
+export function chosenGoblinMode(win: Window = window): GoblinMode | null {
+  const chosen = new URLSearchParams(win.location.search).get("goblin");
+  return chosen === "25d" || chosen === "3d" ? chosen : null;
+}
+
 /**
- * The portrait to start with. `?goblin=` wins, as that is what the header switch writes. Otherwise
+ * The portrait to start with. A choice already made wins. Otherwise
  * phones, tablets and slow or metered connections get the light 2.5D one: the 3D goblin is an 8 MB
  * download and heavy on the graphics chip.
  */
 export function initialGoblinMode(win: Window = window): GoblinMode {
-  const chosen = new URLSearchParams(win.location.search).get("goblin");
-  if (chosen === "25d" || chosen === "3d") return chosen;
+  const chosen = chosenGoblinMode(win);
+  if (chosen) return chosen;
 
   const network = (win.navigator as Navigator & { connection?: NetworkInformation }).connection;
   const slow =
