@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { SpeakResult } from "../shared/types";
 import { getSharedAudioContext, unlockSharedAudioContext } from "./audio";
-import { createMouthTracker, type MouthShape } from "./goblinSpeech";
+import { createMouthTracker, MOUTH_REST, type MouthShape } from "./goblinSpeech";
 
 export interface GoblinVoice {
   /** id of the message currently playing, or null */
@@ -14,7 +14,7 @@ export interface GoblinVoice {
   errorId: string | null;
   /** Live normalized voice amplitude [0..1] updated at 60fps via MotionValue (zero React re-renders). */
   amplitude: MotionValue<number>;
-  /** Live mouth shape at 60fps, or null when nothing is playing or the audio cannot be analysed. */
+  /** Live mouth shape at 60fps, closed once playback stops, or null when it cannot be analysed. */
   mouth: MotionValue<MouthShape | null>;
   /** Hysteresis-debounced peak flag for mouth pose transitions (>0.22 on, <0.14 off). */
   voicePeak: boolean;
@@ -27,6 +27,8 @@ export interface GoblinVoice {
 }
 
 const STREAM_URL_CACHE_MS = 50_000; // slightly under the server's 60s signed token TTL
+/** Newest samples used for loudness; short enough (~3ms) that syllables still make it jump. */
+const LOUDNESS_SAMPLES = 128;
 const AMPLITUDE_FLOOR = 0.008;
 const VOICE_PEAK_ON_THRESHOLD = 0.22;
 const VOICE_PEAK_OFF_THRESHOLD = 0.14;
@@ -108,7 +110,8 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     clearLiveHoldTimer();
     ampSmoothRef.current = 0;
     amplitude.set(0);
-    mouth.set(null);
+    // Not null: that means "unanalysable" and would flash made-up syllables as playback ends.
+    mouth.set({ ...MOUTH_REST, closed: 1 });
     if (voicePeakRef.current) {
       voicePeakRef.current = false;
       setVoicePeak(false);
@@ -147,12 +150,12 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     const tick = () => {
       analyser.getByteTimeDomainData(bins);
       let sumSq = 0;
-      for (let i = 0; i < bins.length; i++) {
+      for (let i = bins.length - LOUDNESS_SAMPLES; i < bins.length; i++) {
         const sample = bins[i] ?? 128;
         const norm = (sample - 128) / 128;
         sumSq += norm * norm;
       }
-      const rms = Math.sqrt(sumSq / bins.length);
+      const rms = Math.sqrt(sumSq / LOUDNESS_SAMPLES);
       const target = Math.min(1, rms * 4.2);
       const next = ampSmoothRef.current * 0.62 + target * 0.38;
       ampSmoothRef.current = next;
@@ -239,11 +242,12 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
         releaseActiveAudio(active);
         return;
       }
+      if (metered) startMeter();
+      else mouth.set(null);
       setLoadingId(null);
       setSpeakingId(id);
-      if (metered) startMeter();
     },
-    [stop, releaseNodes, attachAnalyserIfRunning, startMeter],
+    [stop, mouth, releaseNodes, attachAnalyserIfRunning, startMeter],
   );
 
   const toggle = useCallback(

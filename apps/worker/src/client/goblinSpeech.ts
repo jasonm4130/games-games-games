@@ -14,6 +14,12 @@ export interface MouthShape {
 
 export const MOUTH_REST: MouthShape = { open: 0, wide: 0, round: 0, hiss: 0, closed: 0 };
 
+/**
+ * Lowest speech peak loudness is judged against. Real speech peaks around 3e-3 to 9e-3 in this
+ * measure; without a floor, faint noise before the first word would count as full-volume hiss.
+ */
+const MIN_PEAK = 5e-4;
+
 const unit = (v: number): number => (v > 0 ? Math.min(1, v) : 0);
 const ramp = (lo: number, hi: number, v: number): number => unit((v - lo) / (hi - lo));
 
@@ -31,7 +37,7 @@ function bandPower(db: Float32Array, hzPerBin: number, lo: number, hi: number): 
  * above 4 kHz. Loudness is judged against the recent peak so quiet voices still articulate.
  */
 export function createMouthTracker(): (db: Float32Array, sampleRate: number) => MouthShape {
-  let peak = 1e-7;
+  let peak = MIN_PEAK;
   return (db, sampleRate) => {
     const hz = sampleRate / 2 / db.length;
     const murmur = bandPower(db, hz, 90, 420);
@@ -42,7 +48,7 @@ export function createMouthTracker(): (db: Float32Array, sampleRate: number) => 
     const voiced = murmur + f1 + front;
     const total = voiced + hissPower;
 
-    peak = Math.max(total, peak * 0.995, 1e-7);
+    peak = Math.max(total, peak * 0.995, MIN_PEAK);
     const loud = ramp(-32, -8, 10 * Math.log10(total / peak + 1e-9));
     const hiss = ramp(0.25, 0.7, hissPower / (total + 1e-12)) * ramp(0.02, 0.3, loud);
     const tone = loud * (1 - hiss);

@@ -84,6 +84,24 @@ describe("createGoblinPerformer", () => {
     expect(morphs.blinkR).toBeLessThan(0.5);
   });
 
+  it("starts talking from the face it was already wearing", () => {
+    const perform = createGoblinPerformer(seeded(9));
+    const before = last(play(perform, 2, { state: "thinking" })).morphs;
+    const after = play(perform, 1 / 60, {
+      state: "speaking",
+      mouth: { ...MOUTH_REST, closed: 1 },
+    })[0]!.morphs;
+    expect(Math.abs(after.lipsClose - before.lipsClose)).toBeLessThan(0.15);
+    expect(Math.abs(after.pucker - before.pucker)).toBeLessThan(0.15);
+  });
+
+  it("recoils at once when poked", () => {
+    const perform = createGoblinPerformer(seeded(10));
+    const before = last(play(perform, 0.2, {})).headYaw;
+    const poked = play(perform, 1 / 60, { pokeImpulse: 0.8 })[0]!;
+    expect(poked.headYaw - before).toBeGreaterThan(0.12);
+  });
+
   it("nods on a stressed word", () => {
     const perform = createGoblinPerformer(seeded(6));
     const before = last(play(perform, 0.2, { state: "speaking" })).headPitch;

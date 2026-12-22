@@ -56,6 +56,12 @@ describe("createMouthTracker", () => {
     expect(silent).toEqual({ open: 0, wide: 0, round: 0, hiss: 0, closed: 1 });
   });
 
+  it("ignores faint noise before the first word", () => {
+    const noise = createMouthTracker()(new Float32Array(BINS).fill(-90), SAMPLE_RATE);
+    expect(noise.hiss).toBe(0);
+    expect(noise.closed).toBe(1);
+  });
+
   it("articulates a quiet voice as fully as a loud one", () => {
     const quiet = createMouthTracker()(
       AH.map((db) => db - 18),

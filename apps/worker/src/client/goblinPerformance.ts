@@ -124,6 +124,8 @@ export function createGoblinPerformer(random: () => number = Math.random) {
   let slowAmp = 0;
   let lastStress = -1;
   let basePitch = 0;
+  let baseYaw = 0;
+  let baseRoll = 0;
   let nod = 0;
   let nodVelocity = 0;
   let browAccent = 0;
@@ -141,7 +143,11 @@ export function createGoblinPerformer(random: () => number = Math.random) {
     const thinking = state === "thinking";
 
     // Lips: consonant closures snap, vowels glide.
-    const target = speaking ? (input.mouth ?? babble(t)) : MOUTH_REST;
+    // Off-stage they wait in the resting pose, so his first word starts from the face on screen.
+    const rest = restMorphs(state);
+    const target = speaking
+      ? (input.mouth ?? babble(t))
+      : { ...MOUTH_REST, closed: rest.lipsClose, round: rest.pucker };
     for (const key of ["open", "wide", "round", "hiss", "closed"] as const) {
       const rising = target[key] > mouth[key];
       const rate = key === "closed" ? 34 : rising ? 28 : 17;
@@ -184,22 +190,18 @@ export function createGoblinPerformer(random: () => number = Math.random) {
 
     // Head follows the eyes, late and only part of the way.
     const energy = speaking ? 1 : 0.55;
-    const headYaw =
-      input.pointerX * 0.34 +
-      dartYaw * 0.3 +
-      drift(t * 0.7, 1.3) * 0.045 * energy +
-      pokeImpulse * 0.2;
+    const headYaw = input.pointerX * 0.34 + dartYaw * 0.3 + drift(t * 0.7, 1.3) * 0.045 * energy;
     const headPitch =
       input.pointerY * 0.18 + dartPitch * 0.25 + drift(t * 0.8, 5.2) * 0.025 * energy;
     const headRoll =
-      drift(t * 0.6, 8.7) * 0.04 * energy -
-      input.pointerX * 0.05 -
-      (thinking ? 0.11 : 0) +
-      pokeImpulse * 0.08;
+      drift(t * 0.6, 8.7) * 0.04 * energy - input.pointerX * 0.05 - (thinking ? 0.11 : 0);
     const follow = ease(speaking ? 6.5 : 4.5, dt);
-    pose.headYaw += (headYaw - pose.headYaw) * follow;
+    baseYaw += (headYaw - baseYaw) * follow;
     basePitch += (headPitch - basePitch) * follow;
-    pose.headRoll += (headRoll - pose.headRoll) * follow;
+    baseRoll += (headRoll - baseRoll) * follow;
+    // A poke knocks him directly; following it like a glance would smooth the jolt away.
+    pose.headYaw = baseYaw + pokeImpulse * 0.2;
+    pose.headRoll = baseRoll + pokeImpulse * 0.08;
     pose.headPitch = clamp(basePitch + nod, -0.35, 0.35);
 
     pose.eyeYaw = clamp(gazeYaw - pose.headYaw, -0.42, 0.42);
@@ -218,7 +220,6 @@ export function createGoblinPerformer(random: () => number = Math.random) {
     }
     const droop = RELAXED_LID + Math.max(0, pose.eyePitch) * 1.3 - browAccent * 0.14;
 
-    const rest = restMorphs(state);
     const m = pose.morphs;
     const soft = ease(7, dt);
     const settle = (key: GoblinMorph, value: number) => {
