@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createMouthTracker } from "./goblinSpeech";
+import { createMouthTracker, MOUTH_REST } from "./goblinSpeech";
 
 const SAMPLE_RATE = 48_000;
 const BINS = 512;
@@ -53,7 +53,7 @@ describe("createMouthTracker", () => {
     const track = createMouthTracker();
     track(AH, SAMPLE_RATE);
     const silent = track(new Float32Array(BINS).fill(-Infinity), SAMPLE_RATE);
-    expect(silent).toEqual({ open: 0, wide: 0, round: 0, hiss: 0, closed: 1 });
+    expect(silent).toEqual({ ...MOUTH_REST, closed: 1 });
   });
 
   it("ignores faint noise before the first word", () => {

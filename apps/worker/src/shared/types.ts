@@ -126,6 +126,22 @@ export type SpeakResult =
   | { ok: true; audio: string; url?: string }
   | { ok: false; reason: string };
 
+/** When each character of a ruling is spoken, from the start of its audio. */
+export interface SpeechTimings {
+  chars: string[];
+  startsMs: number[];
+  endsMs: number[];
+}
+
+/**
+ * Body of `GET /api/tts/timings`: `pending` while the speech is still being generated, `none` when
+ * this audio will never have timings.
+ */
+export type SpeechTimingsResponse =
+  | ({ status: "ready" } & SpeechTimings)
+  | { status: "pending" }
+  | { status: "none" };
+
 /**
  * Structural RPC contract between the browser SPA (`useAgent`) and the `RulesAgent` Durable
  * Object. Keeping this in `shared/` lets `tsconfig.client.json` typecheck without pulling

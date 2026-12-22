@@ -10,9 +10,21 @@ export interface MouthShape {
   hiss: number;
   /** Lips pressed: "m", "b", "p" and the gaps between words. */
   closed: number;
+  /** Lower lip tucked under the upper teeth: "f", "v". */
+  tuck: number;
+  /** Tongue tip up or between the teeth: "th", "l", "n", "d", "t". */
+  tongue: number;
 }
 
-export const MOUTH_REST: MouthShape = { open: 0, wide: 0, round: 0, hiss: 0, closed: 0 };
+export const MOUTH_REST: MouthShape = {
+  open: 0,
+  wide: 0,
+  round: 0,
+  hiss: 0,
+  closed: 0,
+  tuck: 0,
+  tongue: 0,
+};
 
 /**
  * Lowest speech peak loudness is judged against. Real speech peaks around 3e-3 to 9e-3 in this
@@ -64,6 +76,8 @@ export function createMouthTracker(): (db: Float32Array, sampleRate: number) => 
       round: tone * ramp(-14, -24, frontness) * (1 - nasal),
       hiss,
       closed: Math.max(nasal, 1 - ramp(0.02, 0.22, loud)),
+      tuck: 0,
+      tongue: 0,
     };
   };
 }

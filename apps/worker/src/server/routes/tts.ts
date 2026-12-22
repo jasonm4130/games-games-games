@@ -1,6 +1,13 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 
-import { streamSpeech, ttsCacheKey, verifySpeakToken } from "../tts";
+import type { SpeechTimings, SpeechTimingsResponse } from "../../shared/types";
+import {
+  type SpeechStream,
+  streamSpeech,
+  ttsCacheKey,
+  ttsTimingsKey,
+  verifySpeakToken,
+} from "../tts";
 
 const ttsRoutes = new Hono<{ Bindings: Env }>();
 
@@ -16,21 +23,29 @@ function runBackground(
   }
 }
 
-ttsRoutes.get("/stream", async (c) => {
+/** Token check shared by both routes: the ruling it authorizes, or the error response. */
+async function authorize(c: Context<{ Bindings: Env }>) {
   const token = c.req.query("token")?.trim();
   const secret = c.env.ELEVENLABS_API_KEY;
-  if (!token || !secret) return c.text("Unauthorized", 401);
+  if (!token || !secret) return { error: c.text("Unauthorized", 401) };
 
   const claims = await verifySpeakToken(secret, token);
-  if (!claims) return c.text("Unauthorized", 401);
+  if (!claims) return { error: c.text("Unauthorized", 401) };
 
   const stub = c.env.RulesAgent.get(c.env.RulesAgent.idFromName(claims.s)) as unknown as {
     getSpeakableText: (id: string) => Promise<string | null>;
   };
   const text = await stub.getSpeakableText(claims.m);
-  if (!text) return c.text("Not found", 404);
+  if (!text) return { error: c.text("Not found", 404) };
 
-  const cacheKey = await ttsCacheKey(text);
+  return { text, cacheKey: await ttsCacheKey(text) };
+}
+
+ttsRoutes.get("/stream", async (c) => {
+  const auth = await authorize(c);
+  if ("error" in auth) return auth.error;
+  const { text, cacheKey } = auth;
+
   try {
     const cached = await c.env.RULEBOOKS?.get(cacheKey);
     if (cached) {
@@ -48,7 +63,7 @@ ttsRoutes.get("/stream", async (c) => {
     // Cache read failed — fall through to live ElevenLabs stream.
   }
 
-  let upstream: ReadableStream<Uint8Array>;
+  let upstream: SpeechStream;
   try {
     upstream = await streamSpeech(c.env, text);
   } catch (err) {
@@ -56,7 +71,7 @@ ttsRoutes.get("/stream", async (c) => {
     return c.text("TTS upstream error", 502);
   }
 
-  const [clientStream, cacheStream] = upstream.tee();
+  const [clientStream, cacheStream] = upstream.audio.tee();
   if (c.env.RULEBOOKS) {
     const bucket = c.env.RULEBOOKS;
     runBackground(
@@ -65,6 +80,13 @@ ttsRoutes.get("/stream", async (c) => {
         .arrayBuffer()
         .then(async (buf) => {
           if (buf.byteLength > 0) {
+            // Sidecar first, so an MP3 without one is known to have none for good. It is written
+            // even when empty, to replace any left over from an earlier generation.
+            await bucket
+              .put(ttsTimingsKey(cacheKey), JSON.stringify(upstream.timings()), {
+                httpMetadata: { contentType: "application/json" },
+              })
+              .catch((err: unknown) => console.error("[tts] timings", err));
             await bucket.put(cacheKey, buf, { httpMetadata: { contentType: "audio/mpeg" } });
           }
           return undefined;
@@ -86,6 +108,33 @@ ttsRoutes.get("/stream", async (c) => {
       "x-tts-cache": "MISS",
     },
   });
+});
+
+// Never calls ElevenLabs: timings only come from a generation the audio route already paid for.
+ttsRoutes.get("/timings", async (c) => {
+  const auth = await authorize(c);
+  if ("error" in auth) return auth.error;
+
+  const reply = (body: SpeechTimingsResponse, status: 200 | 202 = 200) =>
+    c.json(body, status, {
+      "cache-control": body.status === "ready" ? "private, max-age=3600" : "no-store",
+    });
+
+  const bucket = c.env.RULEBOOKS;
+  if (!bucket) return reply({ status: "none" });
+  try {
+    // MP3 before sidecar: they are written in the opposite order, so this cannot race.
+    const hasAudio = Boolean(await bucket.head(auth.cacheKey));
+    const sidecar = await bucket.get(ttsTimingsKey(auth.cacheKey));
+    if (!sidecar) {
+      return hasAudio ? reply({ status: "none" }) : reply({ status: "pending" }, 202);
+    }
+    const timings = await sidecar.json<SpeechTimings>();
+    return reply(timings.chars.length ? { status: "ready", ...timings } : { status: "none" });
+  } catch (err) {
+    console.error("[tts] timings", err);
+    return c.text("Timings unavailable", 503);
+  }
 });
 
 export { ttsRoutes };

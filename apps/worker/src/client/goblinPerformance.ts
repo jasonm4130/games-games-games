@@ -67,6 +67,8 @@ function babble(t: number): MouthShape {
     round: syllable * phrase * Math.max(0, -vowel),
     hiss: 0,
     closed: syllable * phrase > 0.08 ? 0 : 0.7,
+    tuck: 0,
+    tongue: 0,
   };
 }
 
