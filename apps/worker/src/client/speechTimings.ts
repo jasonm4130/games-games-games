@@ -31,8 +31,7 @@ async function request(url: string, signal: AbortSignal): Promise<SpeechTimings 
     if (body.status === "ready") return body;
     return body.status === "none" ? null : "retry";
   } catch {
-    // Network trouble or an abort: the retry budget and the signal decide.
-    return "retry";
+    return signal.aborted ? null : "retry";
   }
 }
 

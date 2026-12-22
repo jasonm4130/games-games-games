@@ -79,7 +79,8 @@ ttsRoutes.get("/stream", async (c) => {
       new Response(cacheStream)
         .arrayBuffer()
         .then(async (buf) => {
-          if (buf.byteLength > 0) {
+          // Two first plays can overlap: keep the pair stored first, never a mix of both.
+          if (buf.byteLength > 0 && !(await bucket.head(cacheKey))) {
             // Sidecar first, so an MP3 without one is known to have none for good. It is written
             // even when empty, to replace any left over from an earlier generation.
             await bucket
@@ -123,12 +124,10 @@ ttsRoutes.get("/timings", async (c) => {
   const bucket = c.env.RULEBOOKS;
   if (!bucket) return reply({ status: "none" });
   try {
-    // MP3 before sidecar: they are written in the opposite order, so this cannot race.
-    const hasAudio = Boolean(await bucket.head(auth.cacheKey));
+    // The MP3 is written last, so without it any sidecar is unfinished or left over.
+    if (!(await bucket.head(auth.cacheKey))) return reply({ status: "pending" }, 202);
     const sidecar = await bucket.get(ttsTimingsKey(auth.cacheKey));
-    if (!sidecar) {
-      return hasAudio ? reply({ status: "none" }) : reply({ status: "pending" }, 202);
-    }
+    if (!sidecar) return reply({ status: "none" });
     const timings = await sidecar.json<SpeechTimings>();
     return reply(timings.chars.length ? { status: "ready", ...timings } : { status: "none" });
   } catch (err) {

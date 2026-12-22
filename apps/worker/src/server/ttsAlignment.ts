@@ -17,6 +17,9 @@ export interface TtsChunk {
   detail?: unknown;
 }
 
+/** The run of a string up to its next quote or escape. Audio strings are far too long to walk by hand. */
+const PLAIN_TEXT = /[^"\\]*/y;
+
 /**
  * Splits a text stream into top-level JSON objects by brace depth, so it does not matter where the
  * network cuts it or whether objects are separated by newlines, commas or nothing.
@@ -33,6 +36,11 @@ export function createJsonObjectSplitter() {
       const out: TtsChunk[] = [];
       let start = 0;
       for (let i = scanned; i < buffer.length; i++) {
+        if (inString && !escaped) {
+          PLAIN_TEXT.lastIndex = i;
+          PLAIN_TEXT.test(buffer);
+          i = PLAIN_TEXT.lastIndex;
+        }
         const ch = buffer[i];
         if (inString) {
           if (escaped) escaped = false;

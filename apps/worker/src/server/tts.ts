@@ -3,6 +3,8 @@
 // @callable over the authenticated agent WebSocket, which mints a short-lived HMAC-signed token
 // for `GET /api/tts/stream?token=...` (progressive HTTP streaming + R2 caching). See ADR 0006.
 
+import { Buffer } from "node:buffer";
+
 import type { SpeechTimings } from "../shared/types";
 import { createJsonObjectSplitter, createTimingsMerger } from "./ttsAlignment";
 
@@ -155,9 +157,8 @@ function decodeTimestampedStream(body: ReadableStream<Uint8Array>): SpeechStream
           }
           merger.add(chunk);
           if (typeof chunk.audio_base64 !== "string" || !chunk.audio_base64) continue;
-          const binary = atob(chunk.audio_base64);
-          const mp3 = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) mp3[i] = binary.charCodeAt(i);
+          // Native decode: a byte loop over a long ruling costs three times the CPU.
+          const mp3 = new Uint8Array(Buffer.from(chunk.audio_base64, "base64"));
           audioBytes += mp3.length;
           controller.enqueue(mp3);
         }

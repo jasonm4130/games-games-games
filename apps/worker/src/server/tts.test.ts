@@ -125,6 +125,8 @@ describe("GET /api/tts/stream (signed token)", () => {
     text?: string | null;
     cached?: Uint8Array<ArrayBuffer> | null;
     put?: (key: string, value: ArrayBuffer | string) => Promise<void>;
+    /** The MP3 another request stored while this one was generating. */
+    storedMeanwhile?: boolean;
   }) {
     const getSpeakableText = vi.fn(async () => opts.text ?? null);
     const put = vi.fn(opts.put ?? (async () => {}));
@@ -141,7 +143,7 @@ describe("GET /api/tts/stream (signed token)", () => {
         idFromName: vi.fn((name: string) => name),
         get: vi.fn(() => ({ getSpeakableText })),
       },
-      RULEBOOKS: { get, put },
+      RULEBOOKS: { get, put, head: async () => (opts.storedMeanwhile ? { size: 1 } : null) },
     } as unknown as Partial<Env>);
     return { env, getSpeakableText, get, put };
   }
@@ -202,6 +204,22 @@ describe("GET /api/tts/stream (signed token)", () => {
     expect(stored.map(([k]) => k)).toEqual([ttsTimingsKey(key), key]);
     expect(stored[0]?.[1]).toBe(JSON.stringify({ chars: [], startsMs: [], endsMs: [] }));
     expect(stored[1]?.[1]).toHaveProperty("byteLength", 5);
+  });
+
+  it("leaves the pair another request stored first alone", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(audioBody(bytes))),
+    );
+    const { env, put } = streamEnv({ text: "Pass.", cached: null, storedMeanwhile: true });
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const token = await signSpeakToken("test-key", { s: "s1", m: "m3", exp });
+
+    const res = await app.request(`/api/tts/stream?token=${encodeURIComponent(token)}`, {}, env);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(put).not.toHaveBeenCalled();
   });
 });
 
@@ -318,8 +336,11 @@ describe("GET /api/tts/timings", () => {
     expect(await res.json()).toEqual({ status: "ready", ...timings });
   });
 
-  it("says pending while neither object exists", async () => {
-    const res = await get({});
+  it.each([
+    ["neither object exists", {}],
+    ["only a sidecar exists", { sidecar: timings }],
+  ])("says pending while %s", async (_name, opts) => {
+    const res = await get(opts);
     expect(res.status).toBe(202);
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual({ status: "pending" });
