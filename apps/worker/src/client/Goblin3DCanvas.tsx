@@ -14,7 +14,7 @@ import { createGoblinPerformer, restPose } from "./goblinPerformance";
 import type { MouthShape } from "./goblinSpeech";
 import type { GoblinFrameId, GoblinState } from "./useGoblinAnimation";
 
-const MODEL_URL = "/art/goblin-3d-v2.glb";
+const MODEL_URL = "/art/goblin-3d-v3.glb";
 const POKE_RECOIL_MS = 650;
 const DRAG_THRESHOLD_PX = 6;
 const MAX_ORBIT_YAW_RAD = 0.55;
@@ -63,6 +63,75 @@ function disposeObjectTree(root: THREE.Object3D): void {
       }
     }
   });
+}
+
+const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/**
+ * Gets the graphics chip ready before the canvas is shown. A first draw compiles every shader and
+ * uploads every texture at once, which locks up the page; here each gets a frame of its own.
+ * `target` must be what the scene is drawn into, as it decides which shader variants are needed.
+ */
+async function warmUp(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+  target: THREE.WebGLRenderTarget | null,
+  passes: object[],
+  draw: () => void,
+  cancelled: () => boolean,
+): Promise<void> {
+  // The bloom and output passes keep their shaders to themselves; borrow them on stand-in meshes.
+  const effects = new THREE.Scene();
+  // Their own quad has no normals, and having them would make a different shader.
+  const quad = new THREE.PlaneGeometry().deleteAttribute("normal");
+  for (const value of passes.flatMap((pass) => Object.values(pass)).flat()) {
+    if (value instanceof THREE.Material) {
+      effects.add(new THREE.Mesh(quad, value));
+    }
+  }
+  renderer.setRenderTarget(target);
+  const compiled = Promise.all([
+    renderer.compileAsync(scene, camera),
+    renderer.compileAsync(effects, camera),
+  ]);
+  renderer.setRenderTarget(null);
+
+  const meshes: THREE.Mesh[] = [];
+  const textures = new Set<THREE.Texture>();
+  scene.traverseVisible((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    meshes.push(obj);
+    for (const material of [obj.material].flat()) {
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) textures.add(value);
+      }
+    }
+  });
+
+  /* oxlint-disable no-await-in-loop -- one step per frame is the point */
+  for (const texture of textures) {
+    await nextFrame();
+    if (cancelled()) return;
+    renderer.initTexture(texture);
+  }
+  await compiled;
+
+  const drawn = new Set<THREE.Material | THREE.Material[]>();
+  for (const mesh of meshes) mesh.visible = false;
+  try {
+    for (const mesh of meshes) {
+      mesh.visible = true;
+      if (drawn.has(mesh.material)) continue;
+      drawn.add(mesh.material);
+      await nextFrame();
+      if (cancelled()) return;
+      draw();
+    }
+  } finally {
+    for (const mesh of meshes) mesh.visible = true;
+  }
+  /* oxlint-enable no-await-in-loop */
 }
 
 interface RendererSizeCache {
@@ -217,6 +286,8 @@ export function Goblin3DCanvas({
       return undefined;
     }
 
+    // Reading each shader's log waits for its compile, which freezes the page for a moment.
+    renderer.debug.checkShaderErrors = import.meta.env.DEV;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -308,6 +379,11 @@ export function Goblin3DCanvas({
     let orbitPitch = 0;
     let targetOrbitYaw = 0;
     let targetOrbitPitch = 0;
+
+    const drawFrame = () => {
+      if (composer) composer.render();
+      else renderer.render(scene, camera);
+    };
 
     const renderScene = (nowMs: number, staticMode: boolean) => {
       if (disposed || !canvasVisible) return;
@@ -446,11 +522,7 @@ export function Goblin3DCanvas({
         bloomPass.strength = lampFxRef.current ? 0.1 + smoothThinking * 0.03 : 0.05;
       }
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      drawFrame();
     };
 
     const stopLoop = () => {
@@ -633,10 +705,23 @@ export function Goblin3DCanvas({
 
         bustGroup.add(root);
         modelRoot = root;
-        modelLoaded = true;
-        setStatus("ready");
-        renderScene(performance.now(), reducedMotionRef.current);
-        startLoopIfActive();
+        const show = () => {
+          if (disposed) return;
+          modelLoaded = true;
+          setStatus("ready");
+          renderScene(performance.now(), reducedMotionRef.current);
+          startLoopIfActive();
+        };
+        // If warming up fails, the first render does the same work, only less smoothly.
+        warmUp(
+          renderer,
+          scene,
+          camera,
+          composerRT,
+          composer?.passes ?? [],
+          drawFrame,
+          () => disposed,
+        ).then(show, show);
       },
       undefined,
       () => {
