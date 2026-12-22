@@ -1,4 +1,4 @@
-"""Build the talking Rules Goblin: `uv run build.py` -> apps/worker/public/art/goblin-3d-v2.glb
+"""Build the talking Rules Goblin: `uv run build.py` -> apps/worker/public/art/goblin-3d-v3.glb
 
 The image-to-3D source is one sealed shell with painted-on eyes, teeth and spectacles. This swaps
 the front of the face for a clean patch with real openings, adds the parts that belong behind and in
@@ -29,7 +29,7 @@ import shape as sh
 import views
 
 HERE = Path(__file__).parent
-OUT = HERE / "../../apps/worker/public/art/goblin-3d-v2.glb"
+OUT = HERE / "../../apps/worker/public/art/goblin-3d-v3.glb"
 
 # Outline of the replaced face: inside the sideburns, under the cap, above the throat.
 BORDER = np.array([
@@ -485,6 +485,7 @@ def repainted_head(head, alb, nrm):
     n[..., 0] += dx
     n[..., 1] += dy
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    new = cv2.resize(new, (ATLAS_SHIPPED, ATLAS_SHIPPED), interpolation=cv2.INTER_AREA)
     return new, ((n * 0.5 + 0.5) * 255).astype(np.uint8)
 
 
@@ -530,8 +531,10 @@ def repair_atlas(src: ex.Source):
     return alb, nrm, mr
 
 
-# Side of the finished head texture; the scan's own is 2048.
+# Side of `detail.py`'s head texture, and of the one shipped: a bigger upload stalls the page, and the
+# portrait is too small on screen to show the difference.
 ATLAS = 3072
+ATLAS_SHIPPED = 2048
 FACE_DETAIL = HERE / "detail" / "face.webp"
 # Grit the repaint left on the skin: x, y, radius in pixels.
 FACE_SPECKS = [(1325, 562, 24), (571, 487, 15), (278, 713, 12), (133, 600, 10), (1206, 575, 9)]

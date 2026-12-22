@@ -1,7 +1,7 @@
 import { MOUTH_REST, type MouthShape } from "./goblinSpeech";
 import type { GoblinState } from "./useGoblinAnimation";
 
-/** Morph targets baked into `goblin-3d-v2.glb` by `tools/goblin-rig`. L/R are the viewer's. */
+/** Morph targets baked into `goblin-3d-v3.glb` by `tools/goblin-rig`. L/R are the viewer's. */
 export type GoblinMorph =
   | "jawOpen"
   | "lipsClose"

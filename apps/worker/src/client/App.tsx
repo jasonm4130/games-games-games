@@ -14,6 +14,7 @@ import type {
 import { Catalogue } from "./Catalogue";
 import { Chat } from "./Chat";
 import { setFoleyEnabled } from "./foley";
+import { chosenGoblinMode, type GoblinMode, initialGoblinMode } from "./goblinMode";
 import { Parlour } from "./Parlour";
 import { useGoblinVoice } from "./useGoblinVoice";
 
@@ -23,12 +24,6 @@ const CitationModal = lazy(() =>
 );
 
 type RouteState = { view: "catalogue" | "about"; gameId: null } | { view: "chat"; gameId: string };
-type GoblinMode = "25d" | "3d";
-
-function readGoblinModeFromLocation(): GoblinMode {
-  if (typeof window === "undefined") return "3d";
-  return new URLSearchParams(window.location.search).get("goblin") === "25d" ? "25d" : "3d";
-}
 
 function writeGoblinModeToHistory(mode: GoblinMode): void {
   if (typeof window === "undefined") return;
@@ -86,7 +81,7 @@ export default function App() {
     index: number;
   } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [goblinMode, setGoblinMode] = useState<GoblinMode>(readGoblinModeFromLocation);
+  const [goblinMode, setGoblinMode] = useState<GoblinMode>(() => initialGoblinMode());
   const [searchFocusTick, setSearchFocusTick] = useState(0);
   const [sessionName] = useState(getSessionId);
 
@@ -135,7 +130,8 @@ export default function App() {
       stopVoice();
       setCiteState((curr) => (curr ? { ...curr, open: false } : null));
       setSearchFocusTick(0);
-      setGoblinMode(readGoblinModeFromLocation());
+      // Keep the portrait on entries without a choice: guessing again could swap it mid-visit.
+      setGoblinMode((current) => chosenGoblinMode() ?? current);
       setRoute(readRouteFromLocation());
     };
     window.addEventListener("popstate", onPopState);
