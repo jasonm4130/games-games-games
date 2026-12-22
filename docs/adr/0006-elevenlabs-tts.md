@@ -59,3 +59,11 @@ raised 2000 → 3200 (a 600-token ruling can exceed 2000 chars and was silently 
   token, resolves the ruling text via internal DO RPC (`getSpeakableText`), serves R2 HITs directly,
   or tees ElevenLabs `/stream` into the response and background R2 cache. `useGoblinVoice` caches
   signed stream URLs for 50s for instant in-session replays.
+- **2026-12-22 — Character timings for lip sync.** Synthesis now calls
+  `/stream/with-timestamps`; the Worker decodes the base64 audio chunk by chunk, so
+  `GET /api/tts/stream` behaves as before. Timings (`normalized_alignment`, falling back to
+  `alignment`) are stored as `tts-cache/<sha256>.json`, written before the MP3, and served by
+  `GET /api/tts/timings?token=...`: `ready`, `pending` (202) or `none`. An MP3 cached without a
+  sidecar stays `none`: audio is never regenerated only to get timings. ElevenLabs does not document
+  whether chunk times are absolute or restart per chunk, so the merge handles both. The client drives
+  the mouth from `audio.currentTime` once timings arrive and uses the spectral tracker until then.

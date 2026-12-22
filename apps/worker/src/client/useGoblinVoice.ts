@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpeakResult } from "../shared/types";
 import { getSharedAudioContext, unlockSharedAudioContext } from "./audio";
 import { createMouthTracker, MOUTH_REST, type MouthShape } from "./goblinSpeech";
+import { fetchSpeechTimings, timingsUrlFor } from "./speechTimings";
+import { buildVisemeTimeline, mixMouth, sampleVisemes, type VisemeTimeline } from "./visemes";
 
 export interface GoblinVoice {
   /** id of the message currently playing, or null */
@@ -14,7 +16,10 @@ export interface GoblinVoice {
   errorId: string | null;
   /** Live normalized voice amplitude [0..1] updated at 60fps via MotionValue (zero React re-renders). */
   amplitude: MotionValue<number>;
-  /** Live mouth shape at 60fps, closed once playback stops, or null when it cannot be analysed. */
+  /**
+   * Live mouth shape at 60fps, closed once playback stops, or null while it can be neither analysed
+   * nor read from the speech timings.
+   */
   mouth: MotionValue<MouthShape | null>;
   /** Hysteresis-debounced peak flag for mouth pose transitions (>0.22 on, <0.14 off). */
   voicePeak: boolean;
@@ -34,6 +39,10 @@ const VOICE_PEAK_ON_THRESHOLD = 0.22;
 const VOICE_PEAK_OFF_THRESHOLD = 0.14;
 const LIVE_AUDIO_THRESHOLD = 0.04;
 const LIVE_AUDIO_HOLD_MS = 550;
+/** Cross-fade from the spectral shape to the timed one when timings arrive mid-sentence. */
+const HANDOVER_MS = 200;
+/** Floor for the recent loudness peak, so near-silence does not read as full voice. */
+const MIN_LOUDNESS_PEAK = 0.1;
 
 interface CachedSource {
   src: string;
@@ -79,6 +88,8 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const rafRef = useRef<number | null>(null);
+  const timelineRef = useRef<VisemeTimeline | null>(null);
+  const timingsAbortRef = useRef<AbortController | null>(null);
   const liveHoldTimerRef = useRef<number | null>(null);
   const ampSmoothRef = useRef(0);
   const voicePeakRef = useRef(false);
@@ -140,58 +151,99 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
     }
   }, []);
 
-  const startMeter = useCallback(() => {
-    stopMeter();
-    const analyser = analyserRef.current;
-    if (!analyser) return;
-    const bins = new Uint8Array(analyser.fftSize);
-    const spectrum = new Float32Array(analyser.frequencyBinCount);
-    const trackMouth = createMouthTracker();
-    const tick = () => {
-      analyser.getByteTimeDomainData(bins);
-      let sumSq = 0;
-      for (let i = bins.length - LOUDNESS_SAMPLES; i < bins.length; i++) {
-        const sample = bins[i] ?? 128;
-        const norm = (sample - 128) / 128;
-        sumSq += norm * norm;
-      }
-      const rms = Math.sqrt(sumSq / LOUDNESS_SAMPLES);
-      const target = Math.min(1, rms * 4.2);
-      const next = ampSmoothRef.current * 0.62 + target * 0.38;
-      ampSmoothRef.current = next;
-      amplitude.set(next < AMPLITUDE_FLOOR ? 0 : next);
-      analyser.getFloatFrequencyData(spectrum);
-      mouth.set(trackMouth(spectrum, analyser.context.sampleRate));
+  const startMeter = useCallback(
+    (element: HTMLAudioElement, metered: boolean) => {
+      stopMeter();
+      const analyser = metered ? analyserRef.current : null;
+      const bins = new Uint8Array(analyser?.fftSize ?? 0);
+      const spectrum = new Float32Array(analyser?.frequencyBinCount ?? 0);
+      const trackMouth = createMouthTracker();
+      let loudnessPeak = MIN_LOUDNESS_PEAK;
+      let handoverFrom: number | null = null;
+      // Without analysis the mouth stays null until there are timings to read it from.
+      if (!analyser) mouth.set(null);
 
-      if (!voicePeakRef.current && next > VOICE_PEAK_ON_THRESHOLD) {
-        voicePeakRef.current = true;
-        setVoicePeak(true);
-      } else if (voicePeakRef.current && next < VOICE_PEAK_OFF_THRESHOLD) {
-        voicePeakRef.current = false;
-        setVoicePeak(false);
-      }
-
-      if (next >= LIVE_AUDIO_THRESHOLD) {
-        if (!hasLiveAudioRef.current) {
-          hasLiveAudioRef.current = true;
-          setHasLiveAudio(true);
+      /** Updates the loudness meters and returns the shape heard in the spectrum. */
+      const listen = (node: AnalyserNode): MouthShape => {
+        node.getByteTimeDomainData(bins);
+        let sumSq = 0;
+        for (let i = bins.length - LOUDNESS_SAMPLES; i < bins.length; i++) {
+          const sample = bins[i] ?? 128;
+          const norm = (sample - 128) / 128;
+          sumSq += norm * norm;
         }
-        clearLiveHoldTimer();
-        liveHoldTimerRef.current = window.setTimeout(() => {
-          liveHoldTimerRef.current = null;
-          if (hasLiveAudioRef.current) {
-            hasLiveAudioRef.current = false;
-            setHasLiveAudio(false);
-          }
-        }, LIVE_AUDIO_HOLD_MS);
-      }
+        const rms = Math.sqrt(sumSq / LOUDNESS_SAMPLES);
+        const target = Math.min(1, rms * 4.2);
+        const next = ampSmoothRef.current * 0.62 + target * 0.38;
+        ampSmoothRef.current = next;
+        amplitude.set(next < AMPLITUDE_FLOOR ? 0 : next);
+        node.getFloatFrequencyData(spectrum);
 
+        if (!voicePeakRef.current && next > VOICE_PEAK_ON_THRESHOLD) {
+          voicePeakRef.current = true;
+          setVoicePeak(true);
+        } else if (voicePeakRef.current && next < VOICE_PEAK_OFF_THRESHOLD) {
+          voicePeakRef.current = false;
+          setVoicePeak(false);
+        }
+
+        if (next >= LIVE_AUDIO_THRESHOLD) {
+          if (!hasLiveAudioRef.current) {
+            hasLiveAudioRef.current = true;
+            setHasLiveAudio(true);
+          }
+          clearLiveHoldTimer();
+          liveHoldTimerRef.current = window.setTimeout(() => {
+            liveHoldTimerRef.current = null;
+            if (hasLiveAudioRef.current) {
+              hasLiveAudioRef.current = false;
+              setHasLiveAudio(false);
+            }
+          }, LIVE_AUDIO_HOLD_MS);
+        }
+        return trackMouth(spectrum, node.context.sampleRate);
+      };
+
+      const tick = (now: number) => {
+        const heard = analyser ? listen(analyser) : null;
+        const timeline = timelineRef.current;
+        if (timeline) {
+          let loudness: number | undefined;
+          if (heard) {
+            const level = ampSmoothRef.current;
+            loudnessPeak = Math.max(level, loudnessPeak * 0.995, MIN_LOUDNESS_PEAK);
+            loudness = level / loudnessPeak;
+          }
+          const timed = sampleVisemes(timeline, element.currentTime, loudness);
+          handoverFrom ??= now;
+          const weight = Math.min(1, Math.max(0, (now - handoverFrom) / HANDOVER_MS));
+          const from = heard ?? { ...MOUTH_REST, closed: 1 };
+          mouth.set(weight < 1 ? mixMouth(from, timed, weight) : timed);
+        } else if (heard) {
+          mouth.set(heard);
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      };
       rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-  }, [amplitude, mouth, clearLiveHoldTimer, stopMeter]);
+    },
+    [amplitude, mouth, clearLiveHoldTimer, stopMeter],
+  );
+
+  const loadTimings = useCallback(async (src: string, gen: number) => {
+    const url = timingsUrlFor(src);
+    if (!url) return;
+    const abort = new AbortController();
+    timingsAbortRef.current = abort;
+    const timings = await fetchSpeechTimings(url, abort.signal);
+    if (timings && !abort.signal.aborted && gen === genRef.current) {
+      timelineRef.current = buildVisemeTimeline(timings);
+    }
+  }, []);
 
   const releaseNodes = useCallback(() => {
+    timingsAbortRef.current?.abort();
+    timingsAbortRef.current = null;
+    timelineRef.current = null;
     if (sourceNodeRef.current) {
       try {
         sourceNodeRef.current.disconnect();
@@ -242,12 +294,12 @@ export function useGoblinVoice(speak: (messageId: string) => Promise<SpeakResult
         releaseActiveAudio(active);
         return;
       }
-      if (metered) startMeter();
-      else mouth.set(null);
+      startMeter(element, metered);
+      void loadTimings(src, gen);
       setLoadingId(null);
       setSpeakingId(id);
     },
-    [stop, mouth, releaseNodes, attachAnalyserIfRunning, startMeter],
+    [stop, releaseNodes, attachAnalyserIfRunning, startMeter, loadTimings],
   );
 
   const toggle = useCallback(
