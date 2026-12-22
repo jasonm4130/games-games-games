@@ -13,5 +13,18 @@ dependencies = [
   "triangle>=20250106",
 ]
 
+[dependency-groups]
+# Only for detail.py, the occasional texture repaint.
+detail = [
+  "accelerate>=1.16",
+  "diffusers>=0.43",
+  "gguf>=0.19",
+  "huggingface-hub>=2.8",
+  "safetensors>=0.8",
+  "sentencepiece>=0.2.3",
+  "torch>=2.16",
+  "transformers>=5.27",
+]
+
 [tool.uv]
 package = false

@@ -33,8 +33,9 @@ const SH = shape({ hiss: 0.9, round: 0.6, open: 0.15 });
 const TUCK = shape({ tuck: 1, hiss: 0.3, open: 0.1 });
 const TAP = shape({ tongue: 0.7, open: 0.2, wide: 0.2 });
 const BACK = shape({ open: 0.3 });
+const OO = shape({ round: 1, open: 0.2 });
 const AH_OO = [shape({ open: 0.85 }), shape({ round: 0.9, open: 0.3 })];
-const OH_OO = [shape({ open: 0.6, round: 0.7 }), shape({ round: 1, open: 0.2 })];
+const OH_OO = [shape({ open: 0.6, round: 0.7 }), OO];
 
 /** Each entry is one shape, or two played one after the other. */
 const DIGRAPHS: Record<string, MouthShape[]> = {
@@ -43,7 +44,7 @@ const DIGRAPHS: Record<string, MouthShape[]> = {
   ch: [SH],
   ph: [TUCK],
   wh: [shape({ round: 1, open: 0.15 })],
-  oo: [shape({ round: 1, open: 0.25 })],
+  oo: [OO],
   ee: [shape({ wide: 1, open: 0.3 })],
   ea: [shape({ wide: 0.8, open: 0.4 })],
   ou: AH_OO,
@@ -61,7 +62,7 @@ const LETTERS: Record<string, MouthShape> = {
   y: shape({ open: 0.25, wide: 0.6 }),
   w: shape({ round: 1, open: 0.1 }),
   r: shape({ round: 0.4, open: 0.25 }),
-  l: shape({ tongue: 0.9, open: 0.35 }),
+  l: shape({ tongue: 0.8, open: 0.35 }),
   n: TAP,
   d: TAP,
   t: TAP,
@@ -80,6 +81,10 @@ const LETTERS: Record<string, MouthShape> = {
   b: BILABIAL,
   p: BILABIAL,
 };
+
+/** Common rules words whose "o" or "ou" says "oo". */
+const OO_WORDS =
+  /^(you|yours?|to|into|two|do|who|whose|through|group|groups|route|routes|lose|loses|losing|(re)?mov(e|es|ed|ing)|prove|proves)$/;
 
 const isLetter = (c: string): boolean => /^\p{L}$/u.test(c);
 const isVowel = (c: string): boolean => c !== "" && "aeiouy".includes(c);
@@ -109,6 +114,7 @@ export function buildVisemeTimeline({ chars, startsMs, endsMs }: SpeechTimings):
       timeline.push({ start, end, shape: s, bilabial: s === BILABIAL });
     }
   };
+  let word = "";
   /** Lengthen the previous shape over a sound that has none of its own. */
   const hold = (end: number): void => {
     const last = timeline.at(-1);
@@ -118,8 +124,16 @@ export function buildVisemeTimeline({ chars, startsMs, endsMs }: SpeechTimings):
   for (let i = 0; i < lower.length; i++) {
     const c = lower[i] ?? "";
     const next = lower[i + 1] ?? "";
+    if (isLetter(c) && !isLetter(lower[i - 1] ?? "")) {
+      let end = i;
+      while (isLetter(lower[end] ?? "")) end++;
+      word = lower.slice(i, end).join("");
+    }
     const pair = DIGRAPHS[c + next];
-    if (pair) {
+    if (c === "o" && OO_WORDS.test(word)) {
+      if (next === "u") i++;
+      add(at(next === "u" ? i - 1 : i), until(i), OO);
+    } else if (pair) {
       const start = at(i);
       const step = (until(i + 1) - start) / pair.length;
       pair.forEach((s, n) => add(start + n * step, start + (n + 1) * step, s));

@@ -64,6 +64,7 @@ raised 2000 → 3200 (a 600-token ruling can exceed 2000 chars and was silently 
   `GET /api/tts/stream` behaves as before. Timings (`normalized_alignment`, falling back to
   `alignment`) are stored as `tts-cache/<sha256>.json`, written before the MP3, and served by
   `GET /api/tts/timings?token=...`: `ready`, `pending` (202) or `none`. An MP3 cached without a
-  sidecar stays `none`: audio is never regenerated only to get timings. ElevenLabs does not document
-  whether chunk times are absolute or restart per chunk, so the merge handles both. The client drives
+  sidecar stays `none`: audio is never regenerated only to get timings. Chunk
+  times are undocumented but count from the start of the speech: on real responses the last letter
+  ended within 50 ms of the audio, after 12 s and after 5 min 45 s. The client drives
   the mouth from `audio.currentTime` once timings arrive and uses the spectral tracker until then.

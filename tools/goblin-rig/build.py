@@ -24,7 +24,9 @@ from pygltflib import (
 from scipy.ndimage import distance_transform_edt, map_coordinates
 
 import extract as ex
+import hair as hr
 import shape as sh
+import views
 
 HERE = Path(__file__).parent
 OUT = HERE / "../../apps/worker/public/art/goblin-3d-v2.glb"
@@ -36,6 +38,15 @@ BORDER = np.array([
     (0.27, 0.53), (0.2, 0.575), (0, 0.585), (-0.22, 0.575), (-0.275, 0.53), (-0.285, 0.44),
 ])
 SEAM_DIP = 0.006
+# Over the bare forehead and throat the patch lies on top instead, and fades out over this width.
+FADE = 0.04
+
+
+def faded(y):
+    """Where along the border the patch fades out (1) rather than tucks under the hair (0)."""
+    return np.maximum(sh.smoothstep(0.5, 0.54, y), sh.smoothstep(0.03, 0.0, y))
+
+
 RNG = np.random.default_rng(7)
 
 
@@ -106,7 +117,10 @@ def build_face(face: Face):
     f[flip] = f[flip][:, ::-1]
 
     z = face.z(xy[:, 0], xy[:, 1])
-    z[: len(border)] -= SEAM_DIP  # dive under the original skin so the seam is covered
+    top = faded(xy[:, 1])
+    z[: len(border)] -= SEAM_DIP * (1 - top[: len(border)])  # dive under the scan so the seam is covered
+    rim_gap = np.min(np.linalg.norm(xy[:, None] - border[None], axis=2), axis=1)
+    z += 0.004 * top * (1 - sh.smoothstep(FADE, 2 * FADE, rim_gap))
     P, UV, C = [np.c_[xy, z]], [uv_of(*xy.T)], [np.ones((len(xy), 3))]
     lip, lid, F = [np.zeros(len(xy))], [np.zeros(len(xy))], [f]
     total = len(xy)
@@ -170,6 +184,23 @@ def build_face(face: Face):
     )
 
 
+def repainted_face(fm: ex.FaceMap):
+    """The sharp face from `detail.py`, in the scan's colours: loosely inside, exactly at the seam."""
+    if not FACE_DETAIL.exists():
+        return fm.rgb
+    new = np.array(Image.open(FACE_DETAIL).convert("RGB"))
+    specks = np.zeros(new.shape[:2], np.uint8)
+    for px, py, r in FACE_SPECKS:
+        cv2.circle(specks, (px, py), r, 1, -1)
+    new = ex.fill_skin(new, specks, 45).astype(np.float32)
+    low = lambda im: cv2.GaussianBlur(im.astype(np.float32), (0, 0), 60)
+    x, y = np.meshgrid(np.linspace(ex.X0, ex.X1, ex.N), np.linspace(ex.Y1, ex.Y0, ex.N))
+    inside = Poly(BORDER).contains_points(np.c_[x.ravel(), y.ravel()]).reshape(x.shape)
+    depth = distance_transform_edt(inside) / ex.N
+    pull = 1 - 0.6 * sh.smoothstep(0.02, 0.16, depth)[..., None]
+    return np.clip(new + (low(fm.rgb) - low(new)) * pull, 0, 255).astype(np.uint8)
+
+
 def face_textures(fm: ex.FaceMap):
     """Seamless front-projected albedo, wrinkle normal and roughness for the patch."""
     h = ex.N
@@ -183,7 +214,7 @@ def face_textures(fm: ex.FaceMap):
     m = sh.MOUTH
     ins = (x > m.x0) & (x < m.x1)
     hole |= ins & (y < m.upper(x) + 0.004 + 0.008 * (x > 0.12)) & (y > m.lower(x))
-    rgb = ex.fill_skin(fm.rgb, cv2.dilate(hole.astype(np.uint8), ex.disc(2)), 45).astype(np.float32)
+    rgb = ex.fill_skin(repainted_face(fm), cv2.dilate(hole.astype(np.uint8), ex.disc(2)), 45).astype(np.float32)
     # Lids were painted pale pink; pull them back towards the surrounding olive skin.
     soft = cv2.GaussianBlur(lids.astype(np.float32), (0, 0), 6)[..., None]
     rgb *= 1 - soft * np.array([0.24, 0.16, 0.3], np.float32)
@@ -210,6 +241,11 @@ def face_textures(fm: ex.FaceMap):
     rough = np.clip(0.62 - height / 38 * 0.1 - 0.2 * lips, 0.3, 0.85)
     rough[corner] = 1
     mr = np.stack([np.ones_like(rough), rough, np.zeros_like(rough)], -1) * 255
+    inside = Poly(BORDER).contains_points(np.c_[x.ravel(), y.ravel()]).reshape(x.shape)
+    rim_gap = distance_transform_edt(inside) / h * (ex.X1 - ex.X0)
+    alpha = 1 - faded(y) * (1 - sh.smoothstep(0.003, FADE, rim_gap))
+    alpha[corner] = 1
+    rgb = np.dstack([rgb, alpha * 255])
     return rgb.astype(np.uint8), ((nrm * 0.5 + 0.5) * 255).astype(np.uint8), mr.astype(np.uint8)
 
 
@@ -413,6 +449,7 @@ def trim_head(src: ex.Source, fm: ex.FaceMap):
     inner = BORDER * 1.0
     ctr = inner.mean(0)
     inner = ctr + (inner - ctr) * 0.965
+    inner[:, 1] -= np.sign(inner[:, 1] - ctr[1]) * 1.2 * FADE * faded(BORDER[:, 1])
     in_patch = Poly(inner).contains_points(c[:, :2]) & (c[:, 2] > 0.12)
     px, py = ex.to_px(c[:, 0], c[:, 1])
     ok = (px > 0) & (px < ex.N - 1) & (py > 0) & (py < ex.N - 1)
@@ -424,6 +461,44 @@ def trim_head(src: ex.Source, fm: ex.FaceMap):
     remap = np.full(len(src.pos), -1)
     remap[used] = np.arange(len(used))
     return dict(p=src.pos[used], n=src.nrm[used], uv=src.uv[used], f=remap[src.faces[keep]])
+
+
+def relief(rgb, strength, fine=0.9, coarse=9):
+    """Tangent-plane slopes read from a texture's light and dark: pores, creases, weave."""
+    g = cv2.GaussianBlur(rgb.astype(np.float32).mean(-1), (0, 0), fine)
+    height = np.clip(g - cv2.GaussianBlur(g, (0, 0), coarse), -30, 30)
+    return -cv2.Sobel(height, cv2.CV_32F, 1, 0) * strength, cv2.Sobel(height, cv2.CV_32F, 0, 1) * strength
+
+
+def repainted_head(head, alb, nrm):
+    """The atlas from `detail.py`, with its new detail pressed into the scan's normal map."""
+    if not HEAD_DETAIL.exists():
+        return alb, nrm
+    new = np.array(Image.open(HEAD_DETAIL).convert("RGB"))
+    cov = cv2.erode(ex.atlas_coverage(head["uv"], head["f"], ATLAS), ex.disc(1)) > 0
+    idx = distance_transform_edt(~cov, return_distances=False, return_indices=True)
+    new = new[idx[0], idx[1]]
+    side = nrm.shape[0]
+    small = cv2.resize(new, (side, side), interpolation=cv2.INTER_AREA)
+    dx, dy = relief(small, 0.0045)
+    n = nrm.astype(np.float32) / 127.5 - 1
+    n[..., 0] += dx
+    n[..., 1] += dy
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    return new, ((n * 0.5 + 0.5) * 255).astype(np.uint8)
+
+
+def skin_mask(src: ex.Source, alb):
+    """Which atlas texels are bare skin, by place and colour; the client scatters light through them."""
+    pos, _, used = views.texel_map(dict(p=src.pos, n=src.nrm, uv=src.uv, f=src.faces), alb.shape[0])
+    x, y, z = np.abs(pos[..., 0]), pos[..., 1], pos[..., 2]
+    r, g, b = (cv2.blur(alb, (9, 9)).astype(float) + 1).transpose(2, 0, 1)
+    warm = (r > 0.98 * g) & (r / g < 1.9) & (g / b > 1.12)
+    neck = (y > -0.32) & (x < 0.2) & (z > 0) & (y < -0.02) & (g / b > 1.25)
+    m = used & ((warm & (y > -0.1)) | neck) & (y < 0.66) & (np.linalg.norm(pos - BELL, axis=-1) > 0.1)
+    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, ex.disc(6))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, ex.disc(4))
+    return cv2.GaussianBlur(cv2.dilate(m, ex.disc(3)).astype(np.float32), (0, 0), 2)
 
 
 def repair_atlas(src: ex.Source):
@@ -455,6 +530,12 @@ def repair_atlas(src: ex.Source):
     return alb, nrm, mr
 
 
+# Side of the finished head texture; the scan's own is 2048.
+ATLAS = 3072
+FACE_DETAIL = HERE / "detail" / "face.webp"
+# Grit the repaint left on the skin: x, y, radius in pixels.
+FACE_SPECKS = [(1325, 562, 24), (571, 487, 15), (278, 713, 12), (133, 600, 10), (1206, 575, 9)]
+HEAD_DETAIL = HERE / "detail" / "atlas.webp"
 BELL = np.array([0.62, 0.2, 0.05])
 
 # ---------------------------------------------------------------- glTF writer
@@ -499,7 +580,7 @@ class Writer:
 
     def texture(self, rgb, quality=88):
         b = io.BytesIO()
-        Image.fromarray(rgb).save(b, "WEBP", quality=quality, method=6)
+        Image.fromarray(rgb).save(b, "WEBP", quality=quality, method=6, exact=True)
         self.g.images.append(GImage(bufferView=self.view(b.getvalue()), mimeType="image/webp"))
         self.g.textures.append(Texture(sampler=0, extensions={"EXT_texture_webp": {"source": len(self.g.images) - 1}}))
         return len(self.g.textures) - 1
@@ -532,6 +613,17 @@ class Writer:
         self.g.meshes.append(me)
         return len(self.g.meshes) - 1
 
+    def strands(self, name, hair, order, scale, move):
+        """One point per strand; the client expands them into ribbons."""
+        g = {k: v[order] for k, v in hair.items()}
+        f32 = lambda v: v.astype(np.float32)
+        at = Attributes(POSITION=self.acc(f32(move(g["root"])), "VEC3"), NORMAL=self.acc(f32(g["n"]), "VEC3"))
+        for key, attr in (("mid", "_MID"), ("tip", "_TIP"), ("lift", "_LIFT"), ("knit", "_KNIT")):
+            setattr(at, attr, self.acc(f32(g[key] * scale), "VEC3"))
+        at._LOOK = self.acc(f32(g["look"] * [scale, 1]), "VEC2")
+        self.g.meshes.append(Mesh(name=name, primitives=[Primitive(attributes=at, mode=0)]))
+        return len(self.g.meshes) - 1
+
     def node(self, name, mesh=None, t=None, parent=None):
         self.g.nodes.append(Node(name=name, mesh=mesh, translation=None if t is None else [float(v) for v in t], children=[]))
         i = len(self.g.nodes) - 1
@@ -544,14 +636,23 @@ class Writer:
         self.g.save_binary(str(path))
 
 
+def meshes(src: ex.Source, fm: ex.FaceMap):
+    face = Face(fm)
+    alb, nrm, mr = repair_atlas(src)
+    head, patch = trim_head(src, fm), build_face(face)
+    hairy = hr.hair_mask(head, alb)
+    head = hr.soften(head, hr.ragged(head, hairy))
+    level = patch["p"].copy()
+    level[: patch["border"], 2] += SEAM_DIP * (1 - faded(patch["p"][: patch["border"], 1]))  # shade the seam as if it had not been tucked under
+    patch["n"] = normals(level, patch["f"])
+    return head, patch, alb, nrm, mr, face, hairy
+
+
 def main(out: Path):
     src = ex.load(str(HERE / "source.glb"))
     fm = ex.build_face_map(src)
-    face = Face(fm)
-    head, patch = trim_head(src, fm), build_face(face)
-    level = patch["p"].copy()
-    level[: patch["border"], 2] += SEAM_DIP  # shade the seam as if it had not been tucked under
-    patch["n"] = normals(level, patch["f"])
+    head, patch, alb, nrm, mr, face, hairy = meshes(src, fm)
+    strands, order = hr.grow(head, hairy, face)
 
     def targets(m, lip, lid, weld=None):
         base = normals(m["p"], m["f"], weld)
@@ -573,10 +674,12 @@ def main(out: Path):
 
     world = lambda p: p * src.half + src.center
     w = Writer()
-    alb, nrm, mr = repair_atlas(src)
     fa, fn, fr = face_textures(fm)
+    mr[..., 0] = skin_mask(src, alb) * 255
+    alb, nrm = repainted_head(head, alb, nrm)
     skin = w.material("Head", tex=w.texture(alb), nrm=w.texture(nrm, 85), mr=w.texture(mr, 80), metal=1.0, doubleSided=True)
-    fmat = w.material("Face", tex=w.texture(fa, 92), nrm=w.texture(fn), mr=w.texture(fr, 80), metal=1.0, doubleSided=True)
+    fmat = w.material("Face", tex=w.texture(fa, 92), nrm=w.texture(fn), mr=w.texture(fr, 80), metal=1.0, doubleSided=True,
+                      alphaMode="BLEND")
     # Low specular: the scene's unshadowed back lights would otherwise glare through the head.
     dull = lambda f: {"KHR_materials_specular": {"specularFactor": f}}
     mouth = w.material("Mouth", rough=0.4, extensions=dull(0.45))
@@ -593,6 +696,7 @@ def main(out: Path):
         m["p"] = world(m["p"])
     w.node("Head", w.mesh("Head", head, skin, head_t))
     w.node("Face", w.mesh("Face", patch, fmat, patch_t))
+    w.node("Hair", w.strands("Hair", strands, order, src.half, world))
 
     # Rigid parts hang off the neck pivot so the client can turn them with one rotation.
     pivot = np.array([0.0, -0.1, -0.02])

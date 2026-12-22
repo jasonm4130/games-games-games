@@ -5,6 +5,7 @@ import type { GoblinState } from "./useGoblinAnimation";
 export type GoblinMorph =
   | "jawOpen"
   | "lipsClose"
+  | "lipTuck"
   | "pucker"
   | "wide"
   | "smile"
@@ -24,6 +25,8 @@ export interface GoblinPose {
   eyePitch: number;
   eyeYaw: number;
   earLift: number;
+  /** Tongue tip lifted behind the top teeth, 0..1. */
+  tongueLift: number;
 }
 
 export interface PerformerInput {
@@ -77,6 +80,7 @@ function restMorphs(state: GoblinState): Record<GoblinMorph, number> {
   return {
     jawOpen: 0,
     lipsClose: thinking ? 0.9 : 0.35,
+    lipTuck: 0,
     pucker: thinking * 0.3,
     wide: 0,
     smile: thinking ? 0 : 0.2,
@@ -101,6 +105,7 @@ export function restPose(state: GoblinState): GoblinPose {
     eyePitch: 0,
     eyeYaw: 0,
     earLift: 0,
+    tongueLift: 0,
   };
 }
 
@@ -150,9 +155,9 @@ export function createGoblinPerformer(random: () => number = Math.random) {
     const target = speaking
       ? (input.mouth ?? babble(t))
       : { ...MOUTH_REST, closed: rest.lipsClose, round: rest.pucker };
-    for (const key of ["open", "wide", "round", "hiss", "closed"] as const) {
+    for (const key of Object.keys(mouth) as (keyof MouthShape)[]) {
       const rising = target[key] > mouth[key];
-      const rate = key === "closed" ? 34 : rising ? 28 : 17;
+      const rate = key === "closed" || key === "tuck" ? 34 : rising ? 28 : 17;
       mouth[key] += (target[key] - mouth[key]) * ease(rate, dt);
     }
 
@@ -230,19 +235,33 @@ export function createGoblinPerformer(random: () => number = Math.random) {
 
     if (speaking) {
       const free = 1 - mouth.closed * 0.92;
-      m.jawOpen = clamp(mouth.open * 0.78 + mouth.round * 0.14 + mouth.hiss * 0.08, 0, 1) * free;
+      m.jawOpen =
+        clamp(
+          mouth.open * 0.78 + mouth.round * 0.14 + mouth.hiss * 0.08 + mouth.tongue * 0.12,
+          0,
+          1,
+        ) * free;
+      m.lipTuck = mouth.tuck * free;
       m.lipsClose = clamp(mouth.closed + mouth.round * 0.15, 0, 1);
       m.pucker = clamp(mouth.round * (1 - mouth.open * 0.55), 0, 1);
       m.wide = clamp(mouth.wide * 0.85 + mouth.hiss * 0.5, 0, 1);
       m.lipRaise = clamp(mouth.hiss * 0.6 + mouth.open * 0.3, 0, 1) * free;
-      settle("smile", 0.12 + browAccent * 0.25);
+      settle("smile", (0.12 + browAccent * 0.25) * (1 - mouth.round));
     } else {
-      for (const key of ["jawOpen", "lipsClose", "pucker", "wide", "lipRaise"] as const) {
+      for (const key of [
+        "jawOpen",
+        "lipsClose",
+        "lipTuck",
+        "pucker",
+        "wide",
+        "lipRaise",
+      ] as const) {
         settle(key, rest[key]);
       }
       settle("smile", input.winking ? 1 : rest.smile + Math.abs(pokeImpulse) * 0.6);
       m.jawOpen = Math.max(m.jawOpen, Math.abs(pokeImpulse) * 0.35);
     }
+    pose.tongueLift = mouth.tongue;
     settle("frown", rest.frown);
     settle("browDown", rest.browDown);
     settle("browUpL", rest.browUpL + browAccent * (browSide > 0 ? 0.15 : 1));

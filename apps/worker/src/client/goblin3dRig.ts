@@ -1,5 +1,6 @@
 import * as THREE from "three";
 
+import { createGoblinHair, type GoblinHairHandle } from "./goblinHair";
 import type { GoblinPose } from "./goblinPerformance";
 
 /**
@@ -49,7 +50,7 @@ function createGoblinRigUniforms(): GoblinRigUniforms {
   };
 }
 
-const RIG_COMMON_GLSL = /* glsl */ `
+export const RIG_COMMON_GLSL = /* glsl */ `
 uniform mat4 uGoblinToNorm;
 uniform mat4 uGoblinFromNorm;
 uniform vec3 uHeadRot;
@@ -150,6 +151,9 @@ transformed = (uGoblinFromNorm * vec4(goblinDeformedNorm, 1.0)).xyz;
 const RIG_FRAG_COMMON_GLSL = /* glsl */ `
 varying vec3 vGoblinNormPos;
 uniform vec3 uLampDirWorld;
+/** Set once per fragment: how much this is skin, and the surface normal without its fine wrinkles. */
+float goblinSkin;
+vec3 goblinSoftNormal;
 
 vec3 goblinFragSafeNorm(vec3 v, vec3 fb) {
   float l2 = dot(v, v);
@@ -180,21 +184,101 @@ const RIG_FRAG_LIGHTS_END_GLSL = /* glsl */ `
     * (0.45 + 0.55 * pow(gFresnel, 1.8));
   reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.05, 0.44, 0.16) * earWrap * earMask * 0.42;
 
-  // 2. Living skin warm terminator scatter band (rosy glow across light-to-shadow falloff)
-  float skinMask = smoothstep(-0.16, 0.04, gp.y)
-    * (1.0 - smoothstep(0.54, 0.66, gp.y))
-    * smoothstep(-0.08, 0.24, gp.z)
-    * gNonMetal;
-  float gNdotL = dot(gN, lampDirV);
-  float termBand = exp(-gNdotL * gNdotL * 6.5) * smoothstep(-0.35, 0.15, gNdotL);
-  reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.75, 0.32, 0.14) * termBand * skinMask * 0.26;
-
-  // 3. Crushed crimson velvet cap grazing sheen
-  float hatMask = smoothstep(0.54, 0.68, gp.y);
-  float velvetRim = pow(gFresnel, 2.6);
-  reflectedLight.indirectSpecular += vec3(0.42, 0.09, 0.11) * velvetRim * hatMask * 0.55;
+  // 2. Crushed velvet and wool catch light at grazing angles
+  float red = diffuseColor.r / max(diffuseColor.g, 1e-3);
+  float velvet = smoothstep(3.0, 6.0, red) * (1.0 - goblinSkin) * gNonMetal;
+  reflectedLight.indirectSpecular += vec3(0.42, 0.09, 0.11) * pow(gFresnel, 2.6) * velvet * 0.55;
 }
 `;
+
+const SKIN_SETUP_GLSL = /* glsl */ `
+#ifdef USE_ROUGHNESSMAP
+  goblinSkin = texelRoughness.r;
+#else
+  goblinSkin = 0.0;
+#endif
+  goblinSoftNormal = nonPerturbedNormal;
+`;
+
+/**
+ * Light entering skin comes out again nearby, red furthest of all: each colour gets its own blur of
+ * the surface and its own reach past the shadow line. The shine stays sharp, in an oily and a dry layer.
+ */
+const SKIN_LIGHT_GLSL = /* glsl */ `
+void RE_Direct_Goblin(const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
+  if (goblinSkin < 0.99) {
+    IncidentLight clothLight = directLight;
+    clothLight.color *= 1.0 - goblinSkin;
+    RE_Direct_Physical(clothLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+  }
+  if (goblinSkin < 0.01) return;
+  vec3 light = directLight.color * goblinSkin;
+  vec3 l = directLight.direction;
+  vec3 facing = vec3(
+    dot(normalize(mix(geometryNormal, goblinSoftNormal, 0.75)), l),
+    dot(normalize(mix(geometryNormal, goblinSoftNormal, 0.35)), l),
+    dot(normalize(mix(geometryNormal, goblinSoftNormal, 0.15)), l)
+  );
+  const vec3 reach = vec3(0.3, 0.12, 0.05);
+  vec3 lit = saturate((facing + reach) / (1.0 + reach));
+  reflectedLight.directDiffuse += light * lit / (1.0 + 0.5 * reach) * BRDF_Lambert(material.diffuseColor);
+
+  PhysicalMaterial oil = material;
+  oil.roughness = material.roughness * 0.72;
+  PhysicalMaterial dry = material;
+  dry.roughness = min(material.roughness * 1.3, 1.0);
+  reflectedLight.directSpecular += light * saturate(dot(geometryNormal, l)) * (
+    0.3 * BRDF_GGX(l, geometryViewDir, geometryNormal, oil)
+    + 0.7 * BRDF_GGX(l, geometryViewDir, geometryNormal, dry)
+  );
+}
+#undef RE_Direct
+#define RE_Direct RE_Direct_Goblin
+`;
+
+const EYE_MAP_GLSL = /* glsl */ `
+{
+  // Look through the clear cornea to an iris lying flat behind it.
+  vec3 at = vEyePosition / uEyeRadius;
+  float r = length(at.xy);
+  vec3 inward = refract(-normalize(vEyeView), normalize(at), 1.0 / 1.336);
+  vec2 iris = at.xy + inward.xy * ((0.84 - at.z) / min(inward.z, -0.2));
+  vec2 seen = mix(iris, at.xy, smoothstep(0.34, 0.46, r));
+  vec4 eyeColor = texture2D(map, vec2(0.5 + seen.x * 0.5, 0.5 - seen.y * 0.5));
+  // The upper lid and lashes shade the top of the ball.
+  eyeColor.rgb *= mix(0.42, 1.0, smoothstep(0.42, 0.12, at.y));
+  diffuseColor *= eyeColor;
+}
+`;
+
+function bindEyeShader(material: THREE.Material, radius: number): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms["uEyeRadius"] = { value: radius };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vEyePosition;\nvarying vec3 vEyeView;",
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vEyePosition = position;
+vEyeView = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz - position;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vEyePosition;\nvarying vec3 vEyeView;\nuniform float uEyeRadius;",
+      )
+      .replace("#include <map_fragment>", EYE_MAP_GLSL)
+      // A pin-sharp glint can fill one pixel with a huge value, which bloom smears over the pupil.
+      .replace(
+        "#include <opaque_fragment>",
+        "outgoingLight = min(outgoingLight, vec3(1.2));\n#include <opaque_fragment>",
+      );
+  };
+  material.customProgramCacheKey = () => "goblin-eye-v2";
+}
 
 export interface GoblinRigHandle {
   uniforms: GoblinRigUniforms;
@@ -206,6 +290,10 @@ export interface GoblinRigHandle {
 
 /** Full jaw swing in radians; matches `JAW_ANGLE` in `tools/goblin-rig/shape.py`. */
 const JAW_SWING_RAD = 0.2;
+/** How far the tongue tilts up from the jaw for "th" and "l". */
+const TONGUE_LIFT_RAD = 0.16;
+/** How far "th", the strongest lift, brings the tip out between the teeth. */
+const TONGUE_OUT = 0.075;
 
 /**
  * Rigs the Goblin. Skin (`Head`, `Face`) gets a GPU vertex-shader body rig (breathing, neck/head
@@ -290,6 +378,14 @@ export function applyGoblinRig(root: THREE.Object3D): GoblinRigHandle {
           `#include <common>\n${RIG_FRAG_COMMON_GLSL}`,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <lights_physical_pars_fragment>",
+          `#include <lights_physical_pars_fragment>\n${SKIN_LIGHT_GLSL}`,
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <normal_fragment_maps>",
+          `#include <normal_fragment_maps>\n${SKIN_SETUP_GLSL}`,
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
           "#include <lights_fragment_end>",
           `#include <lights_fragment_end>\n${RIG_FRAG_LIGHTS_END_GLSL}`,
         );
@@ -300,6 +396,12 @@ export function applyGoblinRig(root: THREE.Object3D): GoblinRigHandle {
     const nextMats = origMats.map((orig) => {
       replacedOriginals.add(orig);
       const mat = orig.clone();
+      if (mat.transparent) {
+        // The face fades into the forehead and throat at its rim, and is solid everywhere else.
+        mat.depthWrite = true;
+        mat.forceSinglePass = true;
+        mesh.renderOrder = -1;
+      }
       if (mat instanceof THREE.MeshStandardMaterial) {
         mat.normalScale.set(
           1.25 * (Math.sign(mat.normalScale.x) || 1),
@@ -307,7 +409,7 @@ export function applyGoblinRig(root: THREE.Object3D): GoblinRigHandle {
         );
       }
       mat.onBeforeCompile = (shader) => bindShader(shader, true);
-      mat.customProgramCacheKey = () => "goblin-rig-lifelike-v3";
+      mat.customProgramCacheKey = () => "goblin-rig-lifelike-v4";
       createdMaterials.push(mat);
       return mat;
     });
@@ -331,19 +433,53 @@ export function applyGoblinRig(root: THREE.Object3D): GoblinRigHandle {
     orig.dispose();
   }
 
+  let hair: GoblinHairHandle | null = null;
+  const strands = root.getObjectByName("Hair");
+  if (strands instanceof THREE.Points && strands.parent) {
+    const toNorm = rootToNorm
+      .clone()
+      .multiply(new THREE.Matrix4().multiplyMatrices(rootInverse, strands.matrixWorld));
+    hair = createGoblinHair(strands, uniforms, toNorm);
+    hair.mesh.applyMatrix4(strands.matrix);
+    strands.parent.add(hair.mesh);
+    strands.removeFromParent();
+    strands.geometry.dispose();
+  }
+
   const headRigid = root.getObjectByName("HeadRigid");
   const jaw = root.getObjectByName("Jaw");
+  const tongue = root.getObjectByName("Tongue");
+  const tongueZ = tongue?.position.z ?? 0;
   const eyes = ["EyeL", "EyeR"].map((name) => root.getObjectByName(name));
+
+  const eye = eyes[0];
+  if (eye instanceof THREE.Mesh && eye.material instanceof THREE.Material) {
+    eye.geometry.computeBoundingBox();
+    bindEyeShader(eye.material, eye.geometry.boundingBox?.max.x ?? 1);
+    if (eyes[1] instanceof THREE.Mesh) eyes[1].material = eye.material;
+  }
 
   return {
     uniforms,
     bounds,
-    applyPose: ({ morphs, headPitch, headYaw, headRoll, eyePitch, eyeYaw, earLift }) => {
+    applyPose: ({
+      morphs,
+      headPitch,
+      headYaw,
+      headRoll,
+      eyePitch,
+      eyeYaw,
+      earLift,
+      tongueLift,
+    }) => {
       uniforms.uHeadRot.value.set(headPitch, headYaw, headRoll);
       uniforms.uEarLift.value = earLift;
       headRigid?.rotation.set(headPitch, headYaw, headRoll, "ZYX");
       jaw?.rotation.set(morphs.jawOpen * JAW_SWING_RAD, 0, 0);
-      for (const eye of eyes) eye?.rotation.set(eyePitch, eyeYaw, 0, "YXZ");
+      tongue?.rotation.set(-tongueLift * TONGUE_LIFT_RAD, 0, 0);
+      if (tongue) tongue.position.z = tongueZ + Math.max(0, tongueLift - 0.8) * 5 * TONGUE_OUT;
+      hair?.setBrows(morphs.browUpL, morphs.browUpR, morphs.browDown);
+      for (const ball of eyes) ball?.rotation.set(eyePitch, eyeYaw, 0, "YXZ");
       for (const { morphTargetDictionary, morphTargetInfluences } of skins) {
         if (!morphTargetDictionary || !morphTargetInfluences) continue;
         for (const [name, value] of Object.entries(morphs)) {
@@ -353,6 +489,7 @@ export function applyGoblinRig(root: THREE.Object3D): GoblinRigHandle {
       }
     },
     dispose: () => {
+      hair?.dispose();
       for (const mat of createdMaterials) {
         mat.dispose();
       }

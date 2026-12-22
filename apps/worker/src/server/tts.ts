@@ -153,7 +153,7 @@ function decodeTimestampedStream(body: ReadableStream<Uint8Array>): SpeechStream
           if (chunk.error || chunk.detail) {
             throw new Error(`ElevenLabs TTS stream error: ${JSON.stringify(chunk).slice(0, 200)}`);
           }
-          merger.add(chunk, audioBytes);
+          merger.add(chunk);
           if (typeof chunk.audio_base64 !== "string" || !chunk.audio_base64) continue;
           const binary = atob(chunk.audio_base64);
           const mp3 = new Uint8Array(binary.length);

@@ -144,12 +144,22 @@ def lips_close(p, lip, **_):
     return d
 
 
+def lip_tuck(p, lip, **_):
+    """Lower lip drawn up and back under the top teeth, for "f" and "v"."""
+    g = MOUTH.gap(p[:, 0])
+    arch = 1 - np.clip(np.abs(MOUTH.xn(p[:, 0])), 0, 1) ** 2
+    d = np.zeros_like(p)
+    d[:, 1] = _lip_shift(p, lip, 0.62 * g, 0.006) * np.where(_side(p, lip) < 0, 1, arch)
+    d[:, 2] = _lip_shift(p, lip, -0.022, 0.003, 0.04) * arch
+    return d
+
+
 def pucker(p, lip, **_):
     w = _mouth_falloff(p, 0.44, 0.15)
     xn = np.clip(MOUTH.xn(p[:, 0]), -1.4, 1.4)
     d = np.zeros_like(p)
-    d[:, 0] = -(p[:, 0] - MOUTH.xc) * 0.46 * w
-    d[:, 1] = -0.55 * (MOUTH.mid(p[:, 0]) - MOUTH.mid(np.array(MOUTH.xc))) * w
+    d[:, 0] = -(p[:, 0] - MOUTH.xc) * 0.54 * w
+    d[:, 1] = -0.95 * (MOUTH.mid(p[:, 0]) - MOUTH.mid(np.array(MOUTH.xc))) * w
     d[:, 2] = 0.034 * w * np.exp(-(xn * 1.1) ** 2)
     return d
 
@@ -233,6 +243,7 @@ def poses(eye_l: Eye, eye_r: Eye):
     return {
         "jawOpen": jaw_open,
         "lipsClose": lips_close,
+        "lipTuck": lip_tuck,
         "pucker": pucker,
         "wide": wide,
         "smile": smile,

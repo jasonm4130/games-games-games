@@ -56,6 +56,19 @@ describe("createGoblinPerformer", () => {
     expect(mm.jawOpen).toBeLessThan(0.02);
   });
 
+  it("tucks the lip for f and lifts the tongue for th, then lets both go", () => {
+    const perform = createGoblinPerformer(seeded(1));
+    const f = last(play(perform, 0.3, { state: "speaking", mouth: { ...MOUTH_REST, tuck: 1 } }));
+    const th = last(play(perform, 0.3, { state: "speaking", mouth: { ...MOUTH_REST, tongue: 1 } }));
+    const quiet = last(play(perform, 1, { state: "idle" }));
+    expect(f.morphs.lipTuck).toBeGreaterThan(0.9);
+    expect(th.tongueLift).toBeGreaterThan(0.9);
+    expect(th.morphs.lipTuck).toBeLessThan(0.1);
+    expect(th.morphs.jawOpen).toBeGreaterThan(0.08);
+    expect(quiet.morphs.lipTuck).toBeLessThan(0.02);
+    expect(quiet.tongueLift).toBeLessThan(0.02);
+  });
+
   it("keeps the mouth moving when the voice cannot be analysed", () => {
     const frames = play(createGoblinPerformer(seeded(2)), 3, { state: "speaking" });
     const jaw = frames.map((f) => f.morphs.jawOpen);

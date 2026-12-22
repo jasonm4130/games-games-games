@@ -266,39 +266,21 @@ describe("timestamped stream parsing", () => {
 });
 
 describe("merging chunk alignments", () => {
-  // One second of 64kbps MP3 per chunk; the second chunk's speech starts at 1s.
-  const merge = (...alignments: ReturnType<typeof align>[]) => {
+  it("joins times that run on from chunk to chunk, skipping chunks without any", () => {
     const merger = createTimingsMerger();
-    alignments.forEach((alignment, i) => merger.add({ alignment }, i * 8000));
-    return merger.result().startsMs;
-  };
-
-  it("keeps absolute times", () => {
-    expect(merge(align("ab", [0, 0.5]), align("cd", [1, 1.5]), align("e", [2]))).toEqual([
-      0, 500, 1000, 1500, 2000,
-    ]);
-  });
-
-  it("shifts chunk-relative times by the audio already received", () => {
-    expect(merge(align("ab", [0, 0.5]), align("cd", [0, 0.5]), align("e", [0.2]))).toEqual([
-      0, 500, 1000, 1500, 2200,
-    ]);
-  });
-
-  it("counts audio that carried no alignment", () => {
-    const merger = createTimingsMerger();
-    merger.add({ alignment: null }, 0);
-    merger.add({ alignment: align("a", [0]) }, 4000);
-    expect(merger.result().startsMs).toEqual([500]);
+    merger.add({ alignment: align("ab", [0, 0.5]) });
+    merger.add({ alignment: null });
+    merger.add({ alignment: align("cd", [1, 1.5]) });
+    expect(merger.result().startsMs).toEqual([0, 500, 1000, 1500]);
   });
 
   it("prefers normalized_alignment and falls back to alignment", () => {
     const merger = createTimingsMerger();
-    merger.add(
-      { alignment: align("3", [0]), normalized_alignment: align("three", [0, 0, 0, 0, 0]) },
-      0,
-    );
-    merger.add({ alignment: align("!", [0.4]), normalized_alignment: null }, 0);
+    merger.add({
+      alignment: align("3", [0]),
+      normalized_alignment: align("three", [0, 0, 0, 0, 0]),
+    });
+    merger.add({ alignment: align("!", [0.4]), normalized_alignment: null });
     expect(merger.result().chars.join("")).toBe("three!");
   });
 });

@@ -45,6 +45,13 @@ describe("visemes", () => {
     }
   });
 
+  it("rounds the o of words like you, move and two", () => {
+    expect(mid("you", 0.2, 0.6).round).toBeGreaterThan(0.8);
+    expect(mid("move", 0.2, 0.4).round).toBeGreaterThan(0.8);
+    expect(mid("two", 0.4, 0.6).round).toBeGreaterThan(0.8);
+    expect(mid("out", 0, 0.2).open).toBeGreaterThan(0.6);
+  });
+
   it("merges digraphs, doubled letters and a silent final e", () => {
     expect(timeline("ck")).toHaveLength(1);
     expect(timeline("ng")).toHaveLength(1);
